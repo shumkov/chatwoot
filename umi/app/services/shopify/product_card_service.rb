@@ -47,15 +47,14 @@ class Umi::Shopify::ProductCardService
                                                              [@conversation.account_id, @conversation.id, @conversation.contact_id]
   end
 
+  # On WhatsApp the summary is the caption the customer receives. Elsewhere staff read it on the row while the customer
+  # sees the card, so it states only what the card shows.
   def summary(url)
-    parts = [@facts.fetch('title'), @facts['variant_title']]
     price = @facts['price']
-    parts << "#{price.fetch('amount')} #{price.fetch('currency')} (#{price.fetch('market')})" if price
-    parts << if @conversation.inbox.channel.is_a?(Channel::Whatsapp)
-               url
-             else
-               'Product availability and price snapshot; checkout confirms final total.'
-             end
-    parts.compact.join("\n")
+    price = "#{price.fetch('amount')} #{price.fetch('currency')} (#{price.fetch('market')})" if price
+    return [@facts.fetch('title'), @facts['variant_title'], price, url].compact.join("\n") if @conversation.inbox.channel.is_a?(Channel::Whatsapp)
+
+    card = ["Card: #{@facts.fetch('title')}", @facts['variant_title'], price].compact.join(' · ')
+    price ? "#{card}. View product." : "#{card} · View product. No price shown."
   end
 end
