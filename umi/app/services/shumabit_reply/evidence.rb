@@ -14,13 +14,20 @@ class Umi::ShumabitReply::Evidence
   # JavaScript's \s and String#trim set; Ruby's \s is ASCII only.
   JS_SPACE = '[\t\n\v\f\r    -     　﻿]'
   JS_LINE_START = '(?:\A|(?<=[\n\r  ]))'
-  # JavaScript's \b without the u flag only knows ASCII word characters.
-  ASCII_WORD_END = '(?![A-Za-z0-9_])'
+  # JavaScript's \b and \w without the u flag only know ASCII word characters, and its case-insensitive matching never
+  # folds a non-ASCII letter such as the Kelvin sign or the long s into one, so these classes ignore the i flag. Ruby
+  # still folds such letters and ligatures (ſ, K, ﬀ, ﬆ) into the literal labels, commands and mention, which can only
+  # refuse more text.
+  ASCII_WORD_END = '(?-i:(?![A-Za-z0-9_]))'
+  NOT_ASCII_WORD = '(?-i:[^A-Za-z0-9_])'
   TRIM = /\A#{JS_SPACE}+|#{JS_SPACE}+\z/
-  NOT_PLAIN = %r{```|</?[a-z][^>]*>}i
+  NOT_PLAIN = %r{```|</?[A-Za-z][^>]*>}
   LABEL_START = "#{JS_LINE_START}#{JS_SPACE}*".freeze
-  STAFF_LABEL = /#{LABEL_START}(?:Staff only#{ASCII_WORD_END}|For Mai#{JS_SPACE}*:|Shumabit(?:#{JS_SPACE}+draft#{ASCII_WORD_END}|#{JS_SPACE}*[—:]))/i
-  STAFF_COMMAND = %r{(?:\A|[^A-Za-z0-9_])/(?:back-in-stock|gift-card|send-product|draft-order|payment-qr)(?=\z|[^A-Za-z0-9_-])}i
+  NOTE_LABEL = "Staff only#{ASCII_WORD_END}|For Mai#{JS_SPACE}*:|Shumabit(?:#{JS_SPACE}+draft#{ASCII_WORD_END}|#{JS_SPACE}*[—:])".freeze
+  ENGLISH_LABEL = "Customer, in English#{JS_SPACE}*:|Reply to send#{JS_SPACE}*:|" \
+                  "Reply, in English(?:#{JS_SPACE}*\\(language unclear\\))?#{JS_SPACE}*:".freeze
+  STAFF_LABEL = /#{LABEL_START}(?:#{NOTE_LABEL}|#{ENGLISH_LABEL})/i
+  STAFF_COMMAND = %r{(?:\A|#{NOT_ASCII_WORD})/(?:back-in-stock|gift-card|send-product|draft-order|payment-qr)(?=\z|(?-i:[^A-Za-z0-9_-]))}i
   AGENT_MENTION = /@shumabit#{ASCII_WORD_END}/i
 
   Note = Struct.new(:message, :marker)

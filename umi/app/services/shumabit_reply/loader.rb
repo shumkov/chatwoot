@@ -13,9 +13,11 @@ class Umi::ShumabitReply::Loader
   STATUS_LIMIT = 50
   # A message younger than this may still be on its way to the bridge.
   YOUNG_SECONDS = 10
-  # The lower of the web and mobile composer limits, for the channels the bridge drafts for.
-  CHANNEL_LIMITS = { 'Channel::FacebookPage' => 1000, 'Channel::Whatsapp' => 4096, 'Channel::Email' => 25_000,
-                     'Channel::WebWidget' => 10_000, 'Channel::Line' => 10_000 }.freeze
+  # One reply limit per supported channel profile, in UTF-16 units, equal to the bridge's. A Twilio inbox is SMS or
+  # WhatsApp by its medium; WhatsApp itself is supported only through the Cloud API. Any other inbox gets no suggestion.
+  CHANNEL_LIMITS = { 'Channel::WebWidget' => 10_000, 'Channel::FacebookPage' => 1000, 'Channel::Whatsapp' => 4096,
+                     'Channel::TwilioSms/sms' => 320, 'Channel::TwilioSms/whatsapp' => 1600, 'Channel::Line' => 2000,
+                     'Channel::Email' => 25_000 }.freeze
   TEXTS = {
     forbidden: 'Shumabit suggestions need a signed-in staff session with access to this conversation.',
     contact_unavailable: 'Shumabit suggestions are not available for this conversation.',
@@ -48,6 +50,15 @@ class Umi::ShumabitReply::Loader
 
   def self.fixed(code)
     Answer.new(code, code == :forbidden ? 403 : 422, { error: TEXTS.fetch(code) }, {})
+  end
+
+  # The bridge derives the same profile from the same inbox record; a missing or other medium or provider has none.
+  def self.channel_profile(inbox)
+    case inbox.channel_type
+    when 'Channel::TwilioSms' then "Channel::TwilioSms/#{inbox.channel.medium}" if %w[sms whatsapp].include?(inbox.channel.medium)
+    when 'Channel::Whatsapp' then 'Channel::Whatsapp' if inbox.channel.provider == 'whatsapp_cloud'
+    when 'Channel::WebWidget', 'Channel::FacebookPage', 'Channel::Line', 'Channel::Email' then inbox.channel_type
+    end
   end
 
   def initialize(conversation:, config:, mode:)
@@ -123,7 +134,7 @@ class Umi::ShumabitReply::Loader
     return fixed(:deleted) if evidence.deleted_member?(note)
     return fixed(:deleted) if marker['outcome'] == 'still_applies' && !evidence.live_note?(marker['origin_note_id'])
 
-    limit = CHANNEL_LIMITS[@conversation.inbox.channel_type]
+    limit = CHANNEL_LIMITS[self.class.channel_profile(@conversation.inbox)]
     rule = limit && Umi::ShumabitReply::Evidence.text_check(marker['reply'], limit)
     return fixed(:invalid) unless limit
     return fixed(rule == 'too_long' ? :too_long : :invalid) if rule
