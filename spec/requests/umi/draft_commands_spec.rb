@@ -8,9 +8,12 @@ RSpec.describe 'Staff draft and payment preparation', type: :request do
   let(:inbox) { create(:inbox, account: account, channel: channel) }
   let(:conversation) { create(:conversation, account: account, inbox: inbox) }
   let!(:hook) { create(:integrations_hook, :shopify, account: account, reference_id: 'umi.myshopify.com') }
+  # Written from a signed-in session, as a real staff command note is.
   let(:source) do
-    create(:message, account: account, inbox: inbox, conversation: conversation, sender: staff, private: true, message_type: :outgoing,
-                     content: '/draft-order 123:2 market=TH')
+    Umi::SignedInNoteProvenance.signed_in_sender(staff.id) do
+      create(:message, account: account, inbox: inbox, conversation: conversation, sender: staff, private: true, message_type: :outgoing,
+                       content: '/draft-order 123:2 market=TH')
+    end
   end
   let(:path) { "/api/v1/accounts/#{account.id}/umi/shopify/conversations/#{conversation.display_id}/draft_commands" }
   let(:headers) { bridge.create_new_auth_token }
@@ -104,32 +107,51 @@ RSpec.describe 'Staff draft and payment preparation', type: :request do
     expect(client).not_to have_received(:query)
   end
 
-  it 'accepts draft and QR commands from the operator whose token the bridge uses' do
-    source.update!(sender: bridge)
-    get path, params: { source_message_id: source.id }, headers: headers
+  it 'accepts draft and QR commands the operator wrote signed in to the account the bridge token belongs to' do
+    own = Umi::SignedInNoteProvenance.signed_in_sender(bridge.id) do
+      create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, private: true,
+                       message_type: :outgoing, content: '/draft-order 123:2 market=TH')
+    end
+    get path, params: { source_message_id: own.id }, headers: headers
     expect(response).to have_http_status(:ok)
-    source.update!(content: '/payment-qr draft:99')
+    own.update!(content: '/payment-qr draft:99')
     Umi::ShopifyDraftLink.create!(account: account, shop_domain: hook.reference_id, shopify_draft_id: '99',
                                   conversation_id: conversation.id, contact_id: conversation.contact_id, status: 'pending')
-    get path, params: { source_message_id: source.id }, headers: headers
+    get path, params: { source_message_id: own.id }, headers: headers
     expect(response).to have_http_status(:ok)
-    source.update!(content_attributes: { shumabit_bridge: true })
-    get path, params: { source_message_id: source.id }, headers: headers
+    own.update!(content_attributes: own.content_attributes.merge('shumabit_bridge' => true))
+    get path, params: { source_message_id: own.id }, headers: headers
     expect(response).to have_http_status(:unprocessable_entity)
   end
 
   it 'rejects public, generated, deleted, removed staff and unconfigured service identities' do
-    [{ private: false }, { content_attributes: { shumabit_bridge: true } },
-     { content_attributes: { deleted: true } }].each do |change|
+    # Each change keeps the signed-in mark, so each refusal has only its own reason.
+    signed = { Umi::SignedInNoteProvenance::KEY => staff.id }
+    [{ private: false }, { content_attributes: signed.merge('shumabit_bridge' => true) },
+     { content_attributes: signed.merge('deleted' => true) }].each do |change|
       source.update!(change)
       get path, params: { source_message_id: source.id }, headers: headers
       expect(response).to have_http_status(:unprocessable_entity)
-      source.update!(sender: staff, private: true, content_attributes: {})
+      source.update!(sender: staff, private: true, content_attributes: signed)
+      expect(source.reload.content_attributes).to eq(signed)
     end
     get path, params: { source_message_id: source.id }, headers: create(:user, account: account, role: :administrator).create_new_auth_token
     expect(response).to have_http_status(:forbidden)
     account.account_users.find_by!(user_id: staff.id).destroy!
     get path, params: { source_message_id: source.id }, headers: headers
     expect(response).to have_http_status(:unprocessable_entity)
+  end
+
+  it 'refuses draft and QR commands written with an access token, the operator own note included' do
+    commands = ['/draft-order 123:2 market=TH', '/payment-qr draft:99']
+    [staff, bridge].each do |sender|
+      commands.each do |content|
+        unsigned = create(:message, account: account, inbox: inbox, conversation: conversation, sender: sender, private: true,
+                                    message_type: :outgoing, content: content)
+        get path, params: { source_message_id: unsigned.id }, headers: headers
+        expect(response).to have_http_status(:unprocessable_entity), "#{sender.id} #{content}"
+        expect(response.parsed_body['text']).to eq('Staff command is unavailable')
+      end
+    end
   end
 end

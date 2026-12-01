@@ -7,9 +7,12 @@ RSpec.describe Umi::Shopify::ProductDelivery do
   let(:conversation) { create(:conversation, account: account, inbox: inbox) }
   let(:staff) { create(:user, account: account) }
   let(:bridge) { create(:user, account: account) }
+  # Written from a signed-in session, as a real staff command note is.
   let(:source) do
-    create(:message, account: account, inbox: inbox, conversation: conversation, sender: staff, private: true, message_type: :outgoing,
-                     content: '/send-product https://umi.store/products/top')
+    Umi::SignedInNoteProvenance.signed_in_sender(staff.id) do
+      create(:message, account: account, inbox: inbox, conversation: conversation, sender: staff, private: true, message_type: :outgoing,
+                       content: '/send-product https://umi.store/products/top')
+    end
   end
   let(:token) do
     Umi::Shopify::OrderLinkTokenService.mint(account_id: account.id, conversation_id: conversation.id, contact_id: conversation.contact_id)
@@ -147,17 +150,30 @@ RSpec.describe Umi::Shopify::ProductDelivery do
 
   it 'holds a command deleted after queueing and a mismatched service principal' do
     message
-    source.update!(content_attributes: { deleted: true })
+    signed = { Umi::SignedInNoteProvenance::KEY => staff.id }
+    source.update!(content_attributes: signed.merge('deleted' => true))
     with_modified_env UMI_PRODUCT_CARDS_FACEBOOK_ENABLED: 'true' do
       SendReplyJob.perform_now(message.id)
     end
     expect(Facebook::Messenger::Bot).not_to have_received(:deliver)
     expect(message.reload.content_attributes.dig('umi_product_delivery', 'state')).to eq('held')
-    source.update!(content_attributes: {})
+    source.update!(content_attributes: signed)
     message.update!(content_attributes: message.content_attributes.except('umi_product_delivery'))
     with_modified_env UMI_PRODUCT_CARDS_FACEBOOK_ENABLED: 'true', UMI_COMMERCE_BRIDGE_USER_ID: '999999' do
       SendReplyJob.perform_now(message.id)
     end
     expect(Facebook::Messenger::Bot).not_to have_received(:deliver)
+  end
+
+  it 'holds a card whose command note was not written from a signed-in session, with no provider call' do
+    unsigned = create(:message, account: account, inbox: inbox, conversation: conversation, sender: staff, private: true,
+                                message_type: :outgoing, content: '/send-product https://umi.store/products/top')
+    legacy = create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, message_type: :outgoing,
+                              content: 'Top', content_attributes: { 'umi_product_card' => card.merge('source_id' => unsigned.id) })
+    with_modified_env UMI_PRODUCT_CARDS_FACEBOOK_ENABLED: 'true' do
+      SendReplyJob.perform_now(legacy.id)
+    end
+    expect(Facebook::Messenger::Bot).not_to have_received(:deliver)
+    expect(legacy.reload.content_attributes.dig('umi_product_delivery', 'state')).to eq('held')
   end
 end

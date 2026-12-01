@@ -6,9 +6,12 @@ RSpec.describe Umi::Shopify::CloudProductDelivery do
   let(:conversation) { create(:conversation, account: account, inbox: channel.inbox) }
   let(:staff) { create(:user, account: account) }
   let(:bridge) { create(:user, account: account) }
+  # Written from a signed-in session, as a real staff command note is.
   let(:source) do
-    create(:message, account: account, inbox: channel.inbox, conversation: conversation, sender: staff, private: true,
-                     message_type: :outgoing, content: '/send-product 123')
+    Umi::SignedInNoteProvenance.signed_in_sender(staff.id) do
+      create(:message, account: account, inbox: channel.inbox, conversation: conversation, sender: staff, private: true,
+                       message_type: :outgoing, content: '/send-product 123')
+    end
   end
   let!(:incoming) { create(:message, account: account, inbox: channel.inbox, conversation: conversation, message_type: :incoming) }
   let(:token) do

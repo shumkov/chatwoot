@@ -18,8 +18,11 @@ class Umi::Shopify::ProductSource
     source.sender_id
   end
 
+  # The automation writes as the same user as staff, with an access token, so only a note that Chatwoot marked as
+  # written from a signed-in session of its sender is a staff command.
   def self.staff_source?(source)
     source.private? && source.outgoing? && source.sender.is_a?(User) &&
+      source.content_attributes[Umi::SignedInNoteProvenance::KEY] == source.sender_id &&
       source.account.account_users.exists?(user_id: source.sender_id) &&
       !source.content_attributes['shumabit_bridge'] && !source.content_attributes['deleted']
   end
