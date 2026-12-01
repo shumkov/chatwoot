@@ -56,6 +56,7 @@ module Umi::Shopify::ProductDelivery
     requester = Umi::Shopify::ProductSource.verify!(source, card)
     return 'Staff requester changed.' unless requester == card['requested_by']
 
+    Umi::Shopify::ProductSource.bound_share!(source, message)
     nil
   rescue ActiveRecord::RecordNotFound, ArgumentError => e
     e.message

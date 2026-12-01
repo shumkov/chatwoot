@@ -24,9 +24,12 @@ RSpec.describe Umi::Shopify::CloudProductDelivery do
     { 'version' => 1, 'title' => 'Top', 'variant_id' => '123', 'variant_title' => 'Black / S',
       'image_url' => 'https://cdn.example.com/top.jpg', 'url' => url, 'source_id' => source.id, 'requested_by' => staff.id }
   end
+  # The shares endpoint records the one card row it created on the staff note; only that row is dispatched.
   let(:message) do
-    create(:message, account: account, inbox: channel.inbox, conversation: conversation, sender: bridge, message_type: :outgoing,
-                     content: "Top\nBlack / S\n#{url}", content_attributes: { 'umi_product_card' => card })
+    row = create(:message, account: account, inbox: channel.inbox, conversation: conversation, sender: bridge, message_type: :outgoing,
+                           content: "Top\nBlack / S\n#{url}", content_attributes: { 'umi_product_card' => card })
+    source.update!(content_attributes: source.content_attributes.merge('umi_product_share_message_id' => row.id))
+    row
   end
 
   before do

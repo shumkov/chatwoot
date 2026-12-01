@@ -18,9 +18,12 @@ RSpec.describe Umi::Shopify::ProductDelivery do
     Umi::Shopify::OrderLinkTokenService.mint(account_id: account.id, conversation_id: conversation.id, contact_id: conversation.contact_id)
   end
   let(:card) { { 'version' => 1, 'title' => 'Top', 'url' => "https://umi.store/products/top?umi_cw=#{token}", 'source_id' => source.id, 'requested_by' => staff.id } }
+  # The shares endpoint records the one card row it created on the staff note; only that row is dispatched.
   let(:message) do
-    create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, message_type: :outgoing, content: 'Top',
-                     content_attributes: { 'umi_product_card' => card })
+    row = create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, message_type: :outgoing, content: 'Top',
+                           content_attributes: { 'umi_product_card' => card })
+    source.update!(content_attributes: source.content_attributes.merge('umi_product_share_message_id' => row.id))
+    row
   end
 
   before do
@@ -175,6 +178,7 @@ RSpec.describe Umi::Shopify::ProductDelivery do
     end
     expect(Facebook::Messenger::Bot).not_to have_received(:deliver)
     expect(legacy.reload.content_attributes.dig('umi_product_delivery', 'state')).to eq('held')
+    expect(legacy.external_error).to eq('Staff command is unavailable')
   end
 
   # Meta limits the generic template title and subtitle to 80 characters; a longer one is cut visibly, never the link.
@@ -184,6 +188,7 @@ RSpec.describe Umi::Shopify::ProductDelivery do
     long_card = card.merge('title' => long, 'variant_title' => variant)
     card_message = create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, message_type: :outgoing,
                                     content: 'Card', content_attributes: { 'umi_product_card' => long_card })
+    source.update!(content_attributes: source.content_attributes.merge('umi_product_share_message_id' => card_message.id))
     with_modified_env UMI_PRODUCT_CARDS_FACEBOOK_ENABLED: 'true' do
       SendReplyJob.perform_now(card_message.id)
     end
@@ -210,5 +215,19 @@ RSpec.describe Umi::Shopify::ProductDelivery do
       expect(subtitle).to end_with('… · 900.00 THB (TH)')
       expect(subtitle.length).to eq(80)
     end
+  end
+
+  # A token caller can create any outgoing row with card attributes that point at a real staff note. Only the row the
+  # shares endpoint created for that note is the card staff asked for.
+  it 'holds a card row that is not the share its staff note created' do
+    message
+    forged = create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, message_type: :outgoing,
+                              content: 'Top', content_attributes: { 'umi_product_card' => card.merge('title' => 'Other') })
+    with_modified_env UMI_PRODUCT_CARDS_FACEBOOK_ENABLED: 'true' do
+      SendReplyJob.perform_now(forged.id)
+    end
+    expect(Facebook::Messenger::Bot).not_to have_received(:deliver)
+    expect(forged.reload.content_attributes.dig('umi_product_delivery', 'state')).to eq('held')
+    expect(forged.external_error).to eq('Product card is not the share its staff note created.')
   end
 end

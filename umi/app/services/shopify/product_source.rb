@@ -18,6 +18,14 @@ class Umi::Shopify::ProductSource
     source.sender_id
   end
 
+  # Any token caller can create an outgoing row with card attributes that point at a real staff note; only the row the
+  # shares endpoint recorded on that note is the card staff asked for.
+  def self.bound_share!(source, message)
+    return if source.content_attributes['umi_product_share_message_id'] == message.id
+
+    raise ArgumentError, 'Product card is not the share its staff note created.'
+  end
+
   # The automation writes as the same user as staff, with an access token, so only a note that Chatwoot marked as
   # written from a signed-in session of its sender is a staff command.
   def self.staff_source?(source)
