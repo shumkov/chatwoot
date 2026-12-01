@@ -151,6 +151,53 @@ RSpec.describe 'Umi::ShumabitReply::Loader' do
     expect(answer.body.to_json).not_to include('verify stock')
   end
 
+  describe 'channel profiles' do
+    # The bridge's own suite reads a byte-identical copy of this fixture.
+    let(:fixture) { JSON.parse(file_fixture('umi/shumabit_channel_parity.json').read) }
+    let(:answer_code) do
+      lambda do |native, reply|
+        InstallationConfig.find_by(name: 'UMI_SHUMABIT_REPLY').update!(value: { 'inbox_ids' => [native.id], 'eligible_after_ms' => cutoff * 1000 })
+        conversation.update!(inbox: native)
+        Message.where(private: true).destroy_all
+        bridge_note(covered: [question.id], extra: { 'reply' => reply })
+        loader.new(conversation: conversation, config: Umi::ShumabitReply::Configuration.current, mode: :tap).call.code
+      end
+    end
+
+    it 'gets the same profile, limit and text check as the bridge for every shared case' do
+      fixture['profiles'].each do |item|
+        record = item['inbox']
+        channel = Struct.new(:medium, :provider).new(record['medium'], record['provider'])
+        native = Struct.new(:channel_type, :channel).new(record['channel_type'], channel)
+        profile = loader.channel_profile(native)
+        expect(loader::CHANNEL_LIMITS[profile]).to eq(item['limit']), record.inspect
+        expect(profile).to eq(item['profile']), record.inspect
+      end
+      fixture['texts'].each do |item|
+        text = item['parts'].map { |part, count| part * count }.join
+        expect(evidence_class.text_check(text, loader::CHANNEL_LIMITS[item['profile']])).to eq(item['check']), item.inspect
+      end
+    end
+
+    it 'loads a reply up to the native channel limit and refuses one UTF-16 unit more' do
+      cloud = create(:channel_whatsapp, account: account, provider: 'whatsapp_cloud', sync_templates: false, validate_provider_config: false)
+      { create(:channel_twilio_sms, account: account).inbox => 320, create(:channel_twilio_sms, :whatsapp, account: account).inbox => 1600,
+        create(:channel_line, account: account).inbox => 2000, cloud.inbox => 4096 }.each do |native, limit|
+        expect(answer_code.call(native, 'x' * limit)).to eq(:loaded), native.channel_type
+        expect(answer_code.call(native, "#{'x' * (limit - 1)}😀")).to eq(:too_long), native.channel_type
+      end
+    end
+
+    it 'loads nothing in an inbox without a supported profile' do
+      unknown_medium = create(:channel_twilio_sms, account: account)
+      unknown_medium.update_column(:medium, 9) # rubocop:disable Rails/SkipsModelValidations
+      other_provider = create(:channel_whatsapp, account: account, sync_templates: false, validate_provider_config: false)
+      [unknown_medium.reload.inbox, other_provider.inbox, create(:channel_api, account: account).inbox].each do |native|
+        expect(answer_code.call(native, 'Synthetic reply')).to eq(:invalid), native.channel_type
+      end
+    end
+  end
+
   it 'answers a current non-reply outcome with its fixed reason, never the note text' do
     bridge_note(covered: [question.id], outcome: 'needs_staff')
     answer = loader.new(conversation: conversation, config: config, mode: :tap).call

@@ -1,0 +1,41 @@
+{
+  "about": "Synthetic cases the Shumabit bridge and the Chatwoot loader must answer identically: the channel profile of an inbox record, its reply limit in UTF-16 units, and the reply text check. A text is its parts, each repeated count times, joined.",
+  "profiles": [
+    {"inbox": {"channel_type": "Channel::WebWidget"}, "profile": "Channel::WebWidget", "limit": 10000},
+    {"inbox": {"channel_type": "Channel::FacebookPage"}, "profile": "Channel::FacebookPage", "limit": 1000},
+    {"inbox": {"channel_type": "Channel::Whatsapp", "provider": "whatsapp_cloud"}, "profile": "Channel::Whatsapp", "limit": 4096},
+    {"inbox": {"channel_type": "Channel::TwilioSms", "medium": "sms"}, "profile": "Channel::TwilioSms/sms", "limit": 320},
+    {"inbox": {"channel_type": "Channel::TwilioSms", "medium": "whatsapp"}, "profile": "Channel::TwilioSms/whatsapp", "limit": 1600},
+    {"inbox": {"channel_type": "Channel::Line"}, "profile": "Channel::Line", "limit": 2000},
+    {"inbox": {"channel_type": "Channel::Email"}, "profile": "Channel::Email", "limit": 25000},
+    {"inbox": {"channel_type": "Channel::Whatsapp", "provider": "default"}, "profile": null, "limit": null},
+    {"inbox": {"channel_type": "Channel::Whatsapp"}, "profile": null, "limit": null},
+    {"inbox": {"channel_type": "Channel::TwilioSms", "medium": null}, "profile": null, "limit": null},
+    {"inbox": {"channel_type": "Channel::Api"}, "profile": null, "limit": null},
+    {"inbox": {"channel_type": "Channel::TwilioSms/sms"}, "profile": null, "limit": null},
+    {"inbox": {"channel_type": "Channel::Telegram"}, "profile": null, "limit": null}
+  ],
+  "texts": [
+    {"profile": "Channel::TwilioSms/sms", "parts": [["\ud83d\ude00", 160]], "check": null},
+    {"profile": "Channel::TwilioSms/sms", "parts": [["\ud83d\ude00", 161]], "check": "too_long"},
+    {"profile": "Channel::TwilioSms/sms", "parts": [["x", 319], ["\ud83d\ude00", 1]], "check": "too_long"},
+    {"profile": "Channel::Line", "parts": [["\ud83d\ude00", 1000]], "check": null},
+    {"profile": "Channel::Line", "parts": [["\ud83d\ude00", 1001]], "check": "too_long"},
+    {"profile": "Channel::Line", "parts": [["\u0e01", 2000]], "check": null},
+    {"profile": "Channel::Line", "parts": [["\u0e01", 2001]], "check": "too_long"},
+    {"profile": "Channel::Email", "parts": [["Thank you, we will send it today.", 1]], "check": null},
+    {"profile": "Channel::Email", "parts": [["Customer, in English:\nIs it ready?", 1]], "check": "staff_label"},
+    {"profile": "Channel::Email", "parts": [["Thanks!\nReply to send:\nYes", 1]], "check": "staff_label"},
+    {"profile": "Channel::Email", "parts": [["Reply, in English (language unclear): yes", 1]], "check": "staff_label"},
+    {"profile": "Channel::Email", "parts": [["  reply to send : yes", 1]], "check": "staff_label"},
+    {"profile": "Channel::Email", "parts": [["Your reply to send: soon", 1]], "check": null},
+    {"profile": "Channel::Email", "parts": [["Staff only\u212a", 1]], "check": "staff_label"},
+    {"profile": "Channel::Email", "parts": [["Staff only\u017f", 1]], "check": "staff_label"},
+    {"profile": "Channel::Email", "parts": [["Ask @shumabit\u212a", 1]], "check": "agent_mention"},
+    {"profile": "Channel::Email", "parts": [["\u212a/send-product 1", 1]], "check": "staff_command"},
+    {"profile": "Channel::Email", "parts": [["Use /send-product\u212a", 1]], "check": "staff_command"},
+    {"profile": "Channel::Email", "parts": [["a <\u212a> b", 1]], "check": null},
+    {"profile": "Channel::Email", "parts": [["a <\u017f> b", 1]], "check": null},
+    {"profile": "Channel::Email", "parts": [["a <b> c", 1]], "check": "not_plain"}
+  ]
+}
