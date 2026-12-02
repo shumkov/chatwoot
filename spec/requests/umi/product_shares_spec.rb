@@ -7,13 +7,21 @@ RSpec.describe 'Staff product shares', type: :request do
   let(:channel) { create(:channel_facebook_page, account: account) }
   let(:inbox) { create(:inbox, account: account, channel: channel) }
   let(:conversation) { create(:conversation, account: account, inbox: inbox) }
+  # Written from a signed-in session, as a real staff command note is.
   let(:source) do
-    create(:message, account: account, inbox: inbox, conversation: conversation, sender: staff, private: true, message_type: :outgoing,
-                     content: '/send-product 123')
+    Umi::SignedInNoteProvenance.signed_in_sender(staff.id) do
+      create(:message, account: account, inbox: inbox, conversation: conversation, sender: staff, private: true, message_type: :outgoing,
+                       content: '/send-product 123')
+    end
   end
   let(:facts) { { product_id: 'gid://shopify/Product/10', title: 'Top', variant_id: '123', variant_title: 'Black / S', canonical_url: 'https://umi.store/products/top?variant=123', snapshot_at: Time.current.iso8601 } }
   let(:path) { "/api/v1/accounts/#{account.id}/umi/shopify/conversations/#{conversation.display_id}/product_shares" }
   let(:headers) { bridge.create_new_auth_token }
+  # Retry comes from a person in the dashboard or the mobile app: an interactive sign-in of the operator account.
+  let(:signed_in) do
+    post new_user_session_url, params: { email: bridge.email, password: 'Password1!' }, as: :json
+    response.headers.slice('access-token', 'client', 'uid')
+  end
 
   before do
     allow(Facebook::Messenger::Subscriptions).to receive(:subscribe).and_return(true)
@@ -42,22 +50,28 @@ RSpec.describe 'Staff product shares', type: :request do
   end
 
   it 'rejects a stale, deleted, public, nonstaff, removed staff or product-mismatched source without creating an outgoing share' do
-    [{ private: false }, { content: '/send-product 456' }, { content_attributes: { deleted: true } },
-     { content_attributes: { shumabit_bridge: true } }, { sender: conversation.contact }].each do |change|
+    # Each change keeps the signed-in mark, so each refusal has only its own reason.
+    signed = { Umi::SignedInNoteProvenance::KEY => staff.id }
+    [{ private: false }, { content: '/send-product 456' }, { content_attributes: signed.merge('deleted' => true) },
+     { content_attributes: signed.merge('shumabit_bridge' => true) }, { sender: conversation.contact }].each do |change|
       source.update!(change)
       post path, params: { source_message_id: source.id, facts: facts }, headers: headers, as: :json
       expect(response).to have_http_status(:unprocessable_entity)
       expect(conversation.messages.where(private: false, message_type: :outgoing).where.not(id: source.id)).to be_empty
-      source.update!(private: true, content: '/send-product 123', content_attributes: {}, sender: staff)
+      source.update!(private: true, content: '/send-product 123', content_attributes: signed, sender: staff)
+      expect(source.reload.content_attributes).to eq(signed)
     end
     account.account_users.find_by!(user_id: staff.id).destroy!
     post path, params: { source_message_id: source.id, facts: facts }, headers: headers, as: :json
     expect(response).to have_http_status(:unprocessable_entity)
   end
 
-  it 'accepts the operator own command when the bridge reuses that operator token' do
-    source.update!(sender: bridge)
-    post path, params: { source_message_id: source.id, facts: facts }, headers: headers, as: :json
+  it 'accepts the operator own command written from a signed-in session of the account the bridge token belongs to' do
+    own = Umi::SignedInNoteProvenance.signed_in_sender(bridge.id) do
+      create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, private: true,
+                       message_type: :outgoing, content: '/send-product 123')
+    end
+    post path, params: { source_message_id: own.id, facts: facts }, headers: headers, as: :json
     expect(response).to have_http_status(:ok)
     row = conversation.messages.find(response.parsed_body.fetch('message_id'))
     expect(row.content_attributes['umi_product_card']['requested_by']).to eq(bridge.id)
@@ -76,16 +90,55 @@ RSpec.describe 'Staff product shares', type: :request do
     row = conversation.messages.find(response.parsed_body.fetch('message_id'))
     retry_path = "/api/v1/accounts/#{account.id}/conversations/#{conversation.display_id}/messages/#{row.id}/retry"
     card = row.content_attributes.fetch('umi_product_card')
+    session = signed_in
     %w[ambiguous dispatching accepted held].each do |state|
       row.update!(content_attributes: row.content_attributes.merge('umi_product_delivery' => { 'state' => state }))
-      post retry_path, headers: headers
+      post retry_path, headers: session
       expect(response).to have_http_status(:conflict)
       expect(row.reload.content_attributes['umi_product_card']).to eq(card)
     end
     row.update!(status: :failed, content_attributes: row.content_attributes.merge('umi_product_delivery' => { 'state' => 'rejected' }))
     post retry_path, headers: headers
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body['error']).to eq('Retry a product card from your own signed-in Chatwoot session.')
+    post retry_path, headers: session
     expect(response).to have_http_status(:accepted)
     expect(row.reload.content_attributes['umi_product_card']).to eq(card)
     expect(row.content_attributes).not_to have_key('umi_product_delivery')
+  end
+
+  # The automation writes as the same user as staff, with an access token: only a note Chatwoot marked as written from
+  # a signed-in session is a staff command, the operator's own unmarked note included.
+  it 'refuses a command note written with an access token, the operator own note included' do
+    [staff, bridge].each do |sender|
+      unsigned = create(:message, account: account, inbox: inbox, conversation: conversation, sender: sender, private: true,
+                                  message_type: :outgoing, content: '/send-product 123')
+      post path, params: { source_message_id: unsigned.id, facts: facts }, headers: headers, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body['text']).to eq('Staff command is unavailable')
+    end
+    expect(conversation.messages.where(private: false, message_type: :outgoing)).to be_empty
+  end
+
+  it 'refuses to retry a rejected card whose command note was not written from a signed-in session' do
+    unsigned = create(:message, account: account, inbox: inbox, conversation: conversation, sender: staff, private: true,
+                                message_type: :outgoing, content: '/send-product 123')
+    row = Umi::Shopify::ProductCardService.new(conversation: conversation, facts: facts.stringify_keys, source_id: unsigned.id,
+                                               requested_by: staff.id, sender: bridge).perform
+    row.update!(status: :failed, content_attributes: row.content_attributes.merge('umi_product_delivery' => { 'state' => 'rejected' }))
+    post "/api/v1/accounts/#{account.id}/conversations/#{conversation.display_id}/messages/#{row.id}/retry", headers: signed_in
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body['error']).to eq('Staff command is unavailable')
+  end
+
+  it 'refuses to retry a card row that is not the share its staff note created' do
+    post path, params: { source_message_id: source.id, facts: facts }, headers: headers, as: :json
+    forged = create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, message_type: :outgoing,
+                              status: :failed, content: 'Top',
+                              content_attributes: conversation.messages.find(response.parsed_body.fetch('message_id')).content_attributes
+                                .merge('umi_product_delivery' => { 'state' => 'rejected' }))
+    post "/api/v1/accounts/#{account.id}/conversations/#{conversation.display_id}/messages/#{forged.id}/retry", headers: signed_in
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body['error']).to eq('Product card is not the share its staff note created.')
   end
 end

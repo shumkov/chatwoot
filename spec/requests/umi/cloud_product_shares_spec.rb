@@ -6,9 +6,12 @@ RSpec.describe 'Cloud staff product shares', type: :request do
   let(:staff) { create(:user, account: account) }
   let(:channel) { create(:channel_whatsapp, account: account, provider: 'whatsapp_cloud', sync_templates: false, validate_provider_config: false) }
   let(:conversation) { create(:conversation, account: account, inbox: channel.inbox) }
+  # Written from a signed-in session, as a real staff command note is.
   let(:source) do
-    create(:message, account: account, inbox: channel.inbox, conversation: conversation, sender: staff, private: true,
-                     message_type: :outgoing, content: '/send-product 123')
+    Umi::SignedInNoteProvenance.signed_in_sender(staff.id) do
+      create(:message, account: account, inbox: channel.inbox, conversation: conversation, sender: staff, private: true,
+                       message_type: :outgoing, content: '/send-product 123')
+    end
   end
   let(:facts) do
     { product_id: 'gid://shopify/Product/10', title: 'Top', variant_id: '123', variant_title: 'Black / S',

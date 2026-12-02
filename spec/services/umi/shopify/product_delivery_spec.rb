@@ -7,17 +7,23 @@ RSpec.describe Umi::Shopify::ProductDelivery do
   let(:conversation) { create(:conversation, account: account, inbox: inbox) }
   let(:staff) { create(:user, account: account) }
   let(:bridge) { create(:user, account: account) }
+  # Written from a signed-in session, as a real staff command note is.
   let(:source) do
-    create(:message, account: account, inbox: inbox, conversation: conversation, sender: staff, private: true, message_type: :outgoing,
-                     content: '/send-product https://umi.store/products/top')
+    Umi::SignedInNoteProvenance.signed_in_sender(staff.id) do
+      create(:message, account: account, inbox: inbox, conversation: conversation, sender: staff, private: true, message_type: :outgoing,
+                       content: '/send-product https://umi.store/products/top')
+    end
   end
   let(:token) do
     Umi::Shopify::OrderLinkTokenService.mint(account_id: account.id, conversation_id: conversation.id, contact_id: conversation.contact_id)
   end
   let(:card) { { 'version' => 1, 'title' => 'Top', 'url' => "https://umi.store/products/top?umi_cw=#{token}", 'source_id' => source.id, 'requested_by' => staff.id } }
+  # The shares endpoint records the one card row it created on the staff note; only that row is dispatched.
   let(:message) do
-    create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, message_type: :outgoing, content: 'Top',
-                     content_attributes: { 'umi_product_card' => card })
+    row = create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, message_type: :outgoing, content: 'Top',
+                           content_attributes: { 'umi_product_card' => card })
+    source.update!(content_attributes: source.content_attributes.merge('umi_product_share_message_id' => row.id))
+    row
   end
 
   before do
@@ -147,17 +153,81 @@ RSpec.describe Umi::Shopify::ProductDelivery do
 
   it 'holds a command deleted after queueing and a mismatched service principal' do
     message
-    source.update!(content_attributes: { deleted: true })
+    signed = { Umi::SignedInNoteProvenance::KEY => staff.id }
+    source.update!(content_attributes: signed.merge('deleted' => true))
     with_modified_env UMI_PRODUCT_CARDS_FACEBOOK_ENABLED: 'true' do
       SendReplyJob.perform_now(message.id)
     end
     expect(Facebook::Messenger::Bot).not_to have_received(:deliver)
     expect(message.reload.content_attributes.dig('umi_product_delivery', 'state')).to eq('held')
-    source.update!(content_attributes: {})
+    source.update!(content_attributes: signed)
     message.update!(content_attributes: message.content_attributes.except('umi_product_delivery'))
     with_modified_env UMI_PRODUCT_CARDS_FACEBOOK_ENABLED: 'true', UMI_COMMERCE_BRIDGE_USER_ID: '999999' do
       SendReplyJob.perform_now(message.id)
     end
     expect(Facebook::Messenger::Bot).not_to have_received(:deliver)
+  end
+
+  it 'holds a card whose command note was not written from a signed-in session, with no provider call' do
+    unsigned = create(:message, account: account, inbox: inbox, conversation: conversation, sender: staff, private: true,
+                                message_type: :outgoing, content: '/send-product https://umi.store/products/top')
+    legacy = create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, message_type: :outgoing,
+                              content: 'Top', content_attributes: { 'umi_product_card' => card.merge('source_id' => unsigned.id) })
+    with_modified_env UMI_PRODUCT_CARDS_FACEBOOK_ENABLED: 'true' do
+      SendReplyJob.perform_now(legacy.id)
+    end
+    expect(Facebook::Messenger::Bot).not_to have_received(:deliver)
+    expect(legacy.reload.content_attributes.dig('umi_product_delivery', 'state')).to eq('held')
+    expect(legacy.external_error).to eq('Staff command is unavailable')
+  end
+
+  # Meta limits the generic template title and subtitle to 80 characters; a longer one is cut visibly, never the link.
+  it 'cuts a long title and subtitle to 80 characters with an ellipsis and keeps the product link whole' do
+    long = 'Linen wrap dress with tie waist and side pockets in a relaxed silhouette for warm days'
+    variant = 'Sand / M (relaxed fit, mid-length, adjustable waist tie, two deep side pockets) extra'
+    long_card = card.merge('title' => long, 'variant_title' => variant)
+    card_message = create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, message_type: :outgoing,
+                                    content: 'Card', content_attributes: { 'umi_product_card' => long_card })
+    source.update!(content_attributes: source.content_attributes.merge('umi_product_share_message_id' => card_message.id))
+    with_modified_env UMI_PRODUCT_CARDS_FACEBOOK_ENABLED: 'true' do
+      SendReplyJob.perform_now(card_message.id)
+    end
+    expect(Facebook::Messenger::Bot).to have_received(:deliver) do |payload, **|
+      element = payload.dig(:message, :attachment, :payload, :elements, 0)
+      expect(element[:title]).to eq("#{long[0, 79]}…")
+      expect(element[:subtitle]).to eq("#{variant[0, 79]}…")
+      expect([element[:title], element[:subtitle]].map(&:length)).to eq([80, 80])
+      expect(element[:buttons]).to eq([{ type: 'web_url', url: card['url'], title: 'View product' }])
+    end
+  end
+
+  it 'never cuts the price out of the subtitle: only the variant is shortened' do
+    variant = 'Sand / M (relaxed fit, mid-length, adjustable waist tie, two deep side pockets) extra'
+    priced = card.merge('variant_title' => variant, 'price' => { 'amount' => '900.00', 'currency' => 'THB', 'market' => 'TH' })
+    row = create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, message_type: :outgoing,
+                           content: 'Card', content_attributes: { 'umi_product_card' => priced })
+    source.update!(content_attributes: source.content_attributes.merge('umi_product_share_message_id' => row.id))
+    with_modified_env UMI_PRODUCT_CARDS_FACEBOOK_ENABLED: 'true' do
+      SendReplyJob.perform_now(row.id)
+    end
+    expect(Facebook::Messenger::Bot).to have_received(:deliver) do |payload, **|
+      subtitle = payload.dig(:message, :attachment, :payload, :elements, 0, :subtitle)
+      expect(subtitle).to end_with('… · 900.00 THB (TH)')
+      expect(subtitle.length).to eq(80)
+    end
+  end
+
+  # A token caller can create any outgoing row with card attributes that point at a real staff note. Only the row the
+  # shares endpoint created for that note is the card staff asked for.
+  it 'holds a card row that is not the share its staff note created' do
+    message
+    forged = create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, message_type: :outgoing,
+                              content: 'Top', content_attributes: { 'umi_product_card' => card.merge('title' => 'Other') })
+    with_modified_env UMI_PRODUCT_CARDS_FACEBOOK_ENABLED: 'true' do
+      SendReplyJob.perform_now(forged.id)
+    end
+    expect(Facebook::Messenger::Bot).not_to have_received(:deliver)
+    expect(forged.reload.content_attributes.dig('umi_product_delivery', 'state')).to eq('held')
+    expect(forged.external_error).to eq('Product card is not the share its staff note created.')
   end
 end

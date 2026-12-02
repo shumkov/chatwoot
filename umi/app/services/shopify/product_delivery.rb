@@ -56,6 +56,7 @@ module Umi::Shopify::ProductDelivery
     requester = Umi::Shopify::ProductSource.verify!(source, card)
     return 'Staff requester changed.' unless requester == card['requested_by']
 
+    Umi::Shopify::ProductSource.bound_share!(source, message)
     nil
   rescue ActiveRecord::RecordNotFound, ArgumentError => e
     e.message
@@ -90,15 +91,17 @@ module Umi::Shopify::ProductDelivery
   end
 
   def product_payload
-    card = message.content_attributes.fetch('umi_product_card')
-    element = { title: card.fetch('title'), buttons: [{ type: 'web_url', url: card.fetch('url'), title: 'View product' }] }
-    element[:image_url] = card['image_url'] if card['image_url'].present?
-    subtitle = [card['variant_title']]
-    price = card['price']
-    subtitle << "#{price.fetch('amount')} #{price.fetch('currency')} (#{price.fetch('market')})" if price
-    element[:subtitle] = subtitle.compact.join(' · ') if subtitle.compact.any?
     { recipient: { id: contact.get_source_id(inbox.id) }, messaging_type: 'RESPONSE',
-      message: { attachment: { type: 'template', payload: { template_type: 'generic', elements: [element] } } } }
+      message: { attachment: { type: 'template', payload: { template_type: 'generic', elements: [product_element] } } } }
+  end
+
+  # Meta caps the title and subtitle at 80 characters: a longer text is cut visibly, never the link or button.
+  def product_element
+    card = message.content_attributes.fetch('umi_product_card')
+    price = card['price']&.then { |p| " · #{p.fetch('amount')} #{p.fetch('currency')} (#{p.fetch('market')})" }.to_s
+    subtitle = "#{card['variant_title'].to_s.truncate(80 - price.length, omission: '…')}#{price}".delete_prefix(' · ')
+    { title: card.fetch('title').truncate(80, omission: '…'), image_url: card['image_url'].presence, subtitle: subtitle.presence,
+      buttons: [{ type: 'web_url', url: card.fetch('url'), title: 'View product' }] }.compact
   end
 
   def product_provider_call
