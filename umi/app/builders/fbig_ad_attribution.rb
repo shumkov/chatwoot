@@ -145,6 +145,18 @@ module Umi::FbigAdAttribution
     end
   end
 
+  # Meta stamps live webhooks in epoch milliseconds. Some Instagram test payloads use epoch seconds and heal replay
+  # passes Graph ISO strings; neither is a webhook clock, so anything but an in-range millisecond integer is dropped.
+  def meta_source_timestamp(raw)
+    milliseconds = case raw
+                   when Integer then raw
+                   when String then raw.to_i if raw.match?(/\A\d{13}\z/)
+                   end
+    return unless milliseconds && Umi::Funnel::MetaAdOriginWindow::SOURCE_MILLISECONDS.cover?(milliseconds)
+
+    Time.at(milliseconds / 1000, milliseconds % 1000, :millisecond).utc.iso8601(3)
+  end
+
   def log(stage, conversation_id, pairs = {})
     Rails.logger.info(
       "[UMI-FBIG] stage=#{stage} conversation=#{conversation_id} " \
@@ -211,6 +223,17 @@ module Umi::FbigAdAttribution
       params
     end
 
+    # Kept in its own key: external_created_at marks recovered history, and the message-window chronology checks
+    # compare it against Rails time, which a live webhook always trails by its transit lag.
+    def umi_message_params_with_source_timestamp(params)
+      return params if @outgoing_echo || Umi::Fbig::RecoveryContext.source_id.present?
+
+      timestamp = Umi::FbigAdAttribution.meta_source_timestamp(umi_raw_source_timestamp)
+      return params unless timestamp
+
+      params.merge(content_attributes: params[:content_attributes].to_h.merge(meta_source_timestamp: timestamp))
+    end
+
     def umi_report_attribution_failure(stage, error)
       Rails.logger.warn("[UMI-FBIG] stage=#{stage} error=#{error.class}: #{error.message}")
       ChatwootExceptionTracker.new(error, account: @inbox.account).capture_exception
@@ -230,8 +253,12 @@ module Umi::FbigAdAttribution
       @response.try(:message_referral)
     end
 
+    def umi_raw_source_timestamp
+      @response.try(:time_stamp)
+    end
+
     def message_params
-      umi_message_params_with_referral(super)
+      umi_message_params_with_source_timestamp(umi_message_params_with_referral(super))
     end
   end
 
@@ -246,8 +273,12 @@ module Umi::FbigAdAttribution
       @messaging.dig(:message, :referral)
     end
 
+    def umi_raw_source_timestamp
+      @messaging[:timestamp]
+    end
+
     def message_params
-      umi_message_params_with_referral(super)
+      umi_message_params_with_source_timestamp(umi_message_params_with_referral(super))
     end
   end
 end

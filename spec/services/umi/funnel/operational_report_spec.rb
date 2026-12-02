@@ -71,6 +71,34 @@ RSpec.describe 'Umi::Funnel::OperationalReport' do
       expect(episode[:message_window]).to include(can_reply: true, state: 'unknown', reason: 'native_incoming_mismatch',
                                                   native_last_incoming_message_id: private_incoming.id, last_incoming_message_id: incoming.id)
     end
+
+    context 'with a verified Messenger ad origin on the inbox shared with Page-linked Instagram' do
+      let(:ad_attributes) do
+        { referral: { 'source' => 'ADS', 'type' => 'OPEN_THREAD', 'ad_id' => '120252251820030415' }, meta_source_timestamp: start.iso8601(3) }
+      end
+      let(:instagram) do
+        create(:conversation, account: account, inbox: inbox, created_at: start, additional_attributes: { type: 'instagram_direct_message' })
+      end
+
+      around do |example|
+        with_modified_env(UMI_META_AD_ORIGIN_7D_VERIFIED_CHANNELS: 'messenger') { example.run }
+      end
+
+      it 'evaluates each messaging channel under its own policy and advertises the additive capability' do
+        origin = message(start + 2.seconds, source_id: 'mid-messenger', content_attributes: ad_attributes)
+        create(:message, account: account, inbox: inbox, conversation: instagram, created_at: start + 2.seconds, sender: instagram.contact,
+                         message_type: :incoming, source_id: 'mid-instagram', content_attributes: ad_attributes)
+
+        result = Umi::Funnel::OperationalReport.perform(**params, include_evidence: true)
+        windows = result[:rows].to_h { |item| [item[:messaging_channel], item[:response_episodes].sole[:message_window]] }
+
+        expect(result[:capabilities]).to eq(message_window_version: 1, ad_origin_window_version: 1)
+        expect(windows['messenger']).to include(ad_origin_extension: 'verified', ad_origin_message_id: origin.id, state: 'standard_open',
+                                                standard_expires_at: (start + 7.days).iso8601(6), standard_window_source: 'ad_origin_7d')
+        expect(windows['instagram']).to include(ad_origin_extension: 'unverified', ad_origin_expires_at: nil, state: 'closed', can_reply: false)
+        expect(windows['instagram'][:policy_revision]).not_to eq(windows['messenger'][:policy_revision])
+      end
+    end
   end
 
   it 'keeps the burst timer through private, automated and bot replies across the week boundary' do

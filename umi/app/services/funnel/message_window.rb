@@ -9,15 +9,24 @@ class Umi::Funnel::MessageWindow
     meta = META_CHANNELS.include?(conversation.inbox.channel_type)
     standard = meta ? Conversations::MessageWindowService::MESSAGING_WINDOW_24_HOURS : duration
     extension = meta && duration != standard ? 'unverified' : 'disabled'
-    { duration: duration, standard: standard, human_extension: extension,
-      revision: Digest::SHA256.hexdigest([1, conversation.inbox.channel_type, duration&.to_i, extension].to_json) }
+    # Inbox-level transport policy alone is not enough: one Facebook Page inbox carries Messenger and Page-linked
+    # Instagram, and the ad-origin entitlement is granted per messaging channel.
+    channel = Umi::Funnel::MetaAdOriginWindow.messaging_channel(conversation)
+    entitlement = Umi::Funnel::MetaAdOriginWindow.entitlement(conversation)
+    { duration: duration, standard: standard, human_extension: extension, messaging_channel: channel, ad_origin_entitlement: entitlement,
+      revision: Digest::SHA256.hexdigest([1, conversation.inbox.channel_type, duration&.to_i, extension, channel, entitlement].to_json) }
   end
 
-  def initialize(conversation:, as_of:, messages: nil, policy: nil, historical: false, future_incoming: nil) # rubocop:disable Metrics/ParameterLists, Metrics/CyclomaticComplexity
+  # `ad_origin_siblings` is the contact-thread evidence batch-loaded by Umi::Funnel::MetaAdOriginWindow.siblings;
+  # when omitted the evaluator loads it only if a verified ad origin needs it.
+  def initialize(conversation:, as_of:, messages: nil, policy: nil, historical: false, future_incoming: nil, ad_origin_siblings: nil) # rubocop:disable Metrics/ParameterLists, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
     @conversation = conversation
     @as_of = as_of.utc
     @historical = historical
     @policy = policy || self.class.policy_for(conversation)
+    raise ArgumentError, 'Window policy belongs to another messaging channel' unless @policy[:messaging_channel] == messaging_channel
+
+    @ad_origin_siblings = ad_origin_siblings
     scope = conversation.messages.where(account_id: conversation.account_id).incoming
     @messages = (messages || scope.where(created_at: ..@as_of).to_a).select do |message|
       message.account_id == conversation.account_id && message.incoming? && message.created_at <= @as_of
@@ -25,15 +34,20 @@ class Umi::Funnel::MessageWindow
     @future_incoming = future_incoming.nil? ? !historical && scope.exists?(['created_at > ?', @as_of]) : future_incoming
   end
 
-  def perform # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
+  def perform # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/PerceivedComplexity
     native = @messages.max_by { |message| [message.created_at, message.id] }
     timed = @messages.filter_map do |message|
       time = trustworthy_time(message)
       [message, time] if time
     end
     trusted, source_at = timed.max_by { |message, time| [time, message.id] }
-    deadline = source_at + @policy[:standard] if source_at && @policy[:standard]
-    can_reply = @policy[:duration].nil? || (native.present? && @as_of < native.created_at + @policy[:duration])
+    ordinary = source_at + @policy[:standard] if source_at && @policy[:standard]
+    ad_origin = Umi::Funnel::MetaAdOriginWindow.new(conversation: @conversation, as_of: @as_of, incoming: @messages,
+                                                    entitlement: @policy[:ad_origin_entitlement], siblings: @ad_origin_siblings).perform(ordinary)
+    deadline = ad_origin[:standard_expires_at]
+    # Mirrors the native reply gate, which extends only by a verified ad-origin deadline.
+    can_reply = @policy[:duration].nil? ||
+                (native.present? && @as_of < [native.created_at + @policy[:duration], ad_origin[:ad_origin_expires_at]].compact.max)
     reason = uncertainty(native, source_at)
     state, reason = window_state(native, deadline, reason)
     { evaluated_at: @as_of.iso8601(6), channel_type: @conversation.inbox.channel_type, messaging_channel: messaging_channel,
@@ -41,7 +55,9 @@ class Umi::Funnel::MessageWindow
       native_last_incoming_message_id: native&.id, native_last_incoming_at: native&.created_at&.utc&.iso8601(6),
       last_incoming_message_id: trusted&.id, last_incoming_at: source_at&.utc&.iso8601(6),
       standard_expires_at: deadline&.utc&.iso8601(6), human_expires_at: nil, human_extension: @policy[:human_extension],
-      policy_revision: @policy[:revision],
+      standard_window_source: ad_origin[:standard_window_source], ad_origin_extension: ad_origin[:ad_origin_extension],
+      ad_origin_message_id: ad_origin[:ad_origin_message_id], ad_origin_at: ad_origin[:ad_origin_at]&.utc&.iso8601(6),
+      ad_origin_expires_at: ad_origin[:ad_origin_expires_at]&.utc&.iso8601(6), policy_revision: @policy[:revision],
       basis: @historical ? 'historical_reconstruction_current_policy_history_unavailable' : 'live_persisted_evidence' }
   end
 
@@ -79,6 +95,10 @@ class Umi::Funnel::MessageWindow
     end
   end
 
+  def messaging_channel
+    Umi::Funnel::MetaAdOriginWindow.messaging_channel(@conversation)
+  end
+
   def window_state(native, deadline, uncertainty)
     return ['unknown', uncertainty] if uncertainty
     return %w[unrestricted no_time_restriction] if @policy[:duration].nil?
@@ -87,12 +107,5 @@ class Umi::Funnel::MessageWindow
     return %w[closed expired] if @as_of >= deadline
 
     %w[standard_open within_standard_window]
-  end
-
-  def messaging_channel
-    return 'instagram' if @conversation.inbox.channel_type == 'Channel::Instagram' ||
-                          @conversation.additional_attributes['type'] == 'instagram_direct_message'
-
-    @conversation.inbox.channel_type == 'Channel::FacebookPage' ? 'messenger' : 'other'
   end
 end
