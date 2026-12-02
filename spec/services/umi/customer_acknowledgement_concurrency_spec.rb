@@ -21,6 +21,19 @@ RSpec.describe Umi::CustomerAcknowledgement do
     end
   end
 
+  # Thread#join re-raises a worker's exception, which would abort an ensure before the committed rows are removed.
+  # Closing the start queue releases workers still waiting on it without running the job. Any worker error, including
+  # RSpec failures that are not StandardErrors, is rescued here; it is not lost, because the example body raises it
+  # through Thread#value. Signals still propagate.
+  def settle_workers(workers, start)
+    start&.close
+    workers&.each do |worker|
+      worker.join
+    rescue Exception => e # rubocop:disable Lint/RescueException
+      raise if e.is_a?(SignalException)
+    end
+  end
+
   it 'creates one acknowledgement when two workers check the same unanswered conversation' do
     allow(Facebook::Messenger::Subscriptions).to receive(:subscribe).and_return(true)
     travel_to Time.iso8601('2026-10-17T03:00:00Z')
@@ -41,7 +54,8 @@ RSpec.describe Umi::CustomerAcknowledgement do
       Thread.new do
         ApplicationRecord.connection_pool.with_connection do
           ready << true
-          start.pop
+          next unless start.pop
+
           Umi::CustomerAcknowledgementJob.new.perform(incoming.id, generation, 'day')
         end
       end
@@ -51,7 +65,7 @@ RSpec.describe Umi::CustomerAcknowledgement do
     workers.each(&:value)
     expect(conversation.messages.template.count).to eq(1)
   ensure
-    workers&.each(&:join)
+    settle_workers(workers, start)
     settings&.destroy!
     destroy_committed(account)
   end
@@ -79,7 +93,8 @@ RSpec.describe Umi::CustomerAcknowledgement do
       Thread.new do
         ApplicationRecord.connection_pool.with_connection do
           ready << true
-          start.pop
+          next unless start.pop
+
           Umi::CustomerAcknowledgementJob.new.perform(thanks.id, generation, 'day')
         end
       end
@@ -89,8 +104,53 @@ RSpec.describe Umi::CustomerAcknowledgement do
     workers.each(&:value)
     expect(conversation.messages.template.count).to eq(0)
   ensure
-    workers&.each(&:join)
+    settle_workers(workers, start)
     settings&.destroy!
     destroy_committed(account, users: [agent])
+  end
+
+  it 'removes its committed rows and still raises the error when a worker fails', :aggregate_failures do
+    control = create(:account)
+    job = instance_double(Umi::CustomerAcknowledgementJob)
+    allow(job).to receive(:perform).and_raise(RuntimeError, 'synthetic worker boom')
+    allow(Umi::CustomerAcknowledgementJob).to receive(:new).and_return(job)
+    account = settings = agent = nil
+
+    expect do
+      account = create(:account)
+      inbox = create(:inbox, account: account)
+      settings = InstallationConfig.create!(name: 'UMI_CUSTOMER_ACKNOWLEDGEMENTS', value: { 'inbox_ids' => [], 'started_at' => 1.hour.ago.iso8601 })
+      conversation = create(:conversation, account: account, inbox: inbox)
+      agent = create(:user, account: account)
+      incoming = create(:message, account: account, conversation: conversation, message_type: :incoming, content: 'Do you have M?')
+      start = Queue.new
+      workers = Array.new(2) do
+        Thread.new do
+          Thread.current.report_on_exception = false
+          ApplicationRecord.connection_pool.with_connection do
+            next unless start.pop
+
+            Umi::CustomerAcknowledgementJob.new.perform(incoming.id, nil, 'day')
+          end
+        end
+      end
+      2.times { start << true }
+      workers.each(&:value)
+    ensure
+      settle_workers(workers, start)
+      settings&.destroy!
+      destroy_committed(account, users: [agent])
+    end.to raise_error(RuntimeError, 'synthetic worker boom')
+
+    expect(InstallationConfig.where(id: settings.id)).not_to exist
+    expect(Account.where(id: account.id)).not_to exist
+    expect(Inbox.where(account_id: account.id)).not_to exist
+    expect(Conversation.where(account_id: account.id)).not_to exist
+    expect(Contact.where(account_id: account.id)).not_to exist
+    expect(Message.where(account_id: account.id)).not_to exist
+    expect(User.where(id: agent.id)).not_to exist
+    expect(Account.where(id: control.id)).to exist
+  ensure
+    control&.destroy!
   end
 end
