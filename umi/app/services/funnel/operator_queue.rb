@@ -9,7 +9,8 @@ class Umi::Funnel::OperatorQueue
   PAGE_SIZE = 50
   CHANNELS = %w[Channel::FacebookPage Channel::Instagram Channel::Line Channel::Whatsapp Channel::Email Channel::WebWidget
                 Channel::Telegram Channel::Sms Channel::TwilioSms].freeze
-  MESSAGE_FIELDS = %i[id account_id conversation_id inbox_id created_at message_type content_type private status sender_type sender_id].freeze
+  MESSAGE_FIELDS = %i[id account_id conversation_id inbox_id created_at message_type content_type private status sender_type sender_id
+                      source_id].freeze
   PAYMENT_FIELDS = %w[classification review_reasons currency original_order_value current_order_value captured refunded net_cash
                       last_payment_at order_created_at order_updated_at paid_basket paid_history_unknown identity_hold].freeze
 
@@ -162,9 +163,10 @@ class Umi::Funnel::OperatorQueue
   end
 
   def load_windows(conversations)
-    @window_policies = conversations.uniq(&:inbox_id).to_h do |conversation|
-      [conversation.inbox_id, Umi::Funnel::MessageWindow.policy_for(conversation)]
+    @window_policies = conversations.uniq { |conversation| window_key(conversation) }.to_h do |conversation|
+      [window_key(conversation), Umi::Funnel::MessageWindow.policy_for(conversation)]
     end
+    @ad_origin_siblings = Umi::Funnel::MetaAdOriginWindow.siblings(conversations.select { |conversation| ad_origin?(conversation) }, @as_of)
     @future_incoming_ids = if @fixed_as_of
                              []
                            else
@@ -173,11 +175,18 @@ class Umi::Funnel::OperatorQueue
                            end
   end
 
+  # Only a verified channel whose conversation opens with an ad referral needs contact-thread evidence.
+  def ad_origin?(conversation)
+    first = Array(@messages[conversation.id]).find(&:incoming?)
+    @window_policies.fetch(window_key(conversation))[:ad_origin_entitlement] == 'verified' && first.present? &&
+      Umi::Funnel::MetaAdOriginWindow.ad_referral?(first)
+  end
+
   def message_metadata
-    # Message's store coder wraps its JSON as a string; select only timer and draft-note facts, never embedded email
-    # bodies or draft marker content.
+    # Message's store coder wraps its JSON as a string; select only timer, ad-origin and draft-note facts, never
+    # embedded email bodies or draft marker content.
     attributes = "CASE WHEN json_typeof(content_attributes) = 'string' THEN (content_attributes #>> '{}')::json ELSE content_attributes END"
-    keys = %w[deleted umi_recovered external_created_at automation_rule_id external_echo shumabit_bridge]
+    keys = %w[deleted umi_recovered external_created_at automation_rule_id external_echo shumabit_bridge referral meta_source_timestamp]
     pairs = keys.map { |key| "'#{key}', (#{attributes}) -> '#{key}'" }
     pairs << "'email', json_build_object('auto_reply', (#{attributes}) #> '{email,auto_reply}')"
     pairs << "'shumabit_draft_object', json_typeof((#{attributes}) -> 'shumabit_draft') = 'object'"
@@ -186,7 +195,8 @@ class Umi::Funnel::OperatorQueue
   end
 
   def envelope
-    { schema_version: 1, account_id: @account_id, as_of: @as_of.utc.iso8601(6), capabilities: { message_window_version: 1 } }
+    { schema_version: 1, account_id: @account_id, as_of: @as_of.utc.iso8601(6),
+      capabilities: { message_window_version: 1, ad_origin_window_version: 1 } }
   end
 
   def coverage
@@ -206,8 +216,13 @@ class Umi::Funnel::OperatorQueue
 
   def message_window(conversation)
     Umi::Funnel::MessageWindow.new(conversation: conversation, as_of: @as_of,
-                                   messages: Array(@messages[conversation.id]), policy: @window_policies.fetch(conversation.inbox_id),
-                                   historical: @fixed_as_of, future_incoming: @future_incoming_ids.include?(conversation.id)).perform
+                                   messages: Array(@messages[conversation.id]), policy: @window_policies.fetch(window_key(conversation)),
+                                   historical: @fixed_as_of, future_incoming: @future_incoming_ids.include?(conversation.id),
+                                   ad_origin_siblings: @ad_origin_siblings[conversation.id]).perform
+  end
+
+  def window_key(conversation)
+    [conversation.inbox_id, Umi::Funnel::MetaAdOriginWindow.messaging_channel(conversation)]
   end
 
   def active_since(conversation) # rubocop:disable Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity

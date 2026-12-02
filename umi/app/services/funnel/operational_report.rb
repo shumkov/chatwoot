@@ -33,6 +33,7 @@ class Umi::Funnel::OperationalReport
       end
     end
     { schema_version: 1, account_id: @account.id, as_of: @as_of.iso8601(6),
+      capabilities: { message_window_version: 1, ad_origin_window_version: 1 },
       period: { from: @from.iso8601, until: @until_time.iso8601, boundary: 'half_open' },
       observation_boundary: @boundary.iso8601,
       knowledge_basis: 'current_persisted_messages_classification_events_and_inbox_schedule', historical_restatement_possible: true,
@@ -112,7 +113,7 @@ class Umi::Funnel::OperationalReport
                                 end)
         evidence = episode_evidence(conversation, row[:inbox], episode, index)
         unless episode[:finish]
-          policy = @window_policies[conversation.inbox_id] ||= Umi::Funnel::MessageWindow.policy_for(conversation)
+          policy = @window_policies[[conversation.inbox_id, row[:messaging_channel]]] ||= Umi::Funnel::MessageWindow.policy_for(conversation)
           evidence[:message_window] = Umi::Funnel::MessageWindow.new(conversation: conversation, as_of: @as_of,
                                                                      messages: window_messages, policy: policy, historical: true).perform
         end

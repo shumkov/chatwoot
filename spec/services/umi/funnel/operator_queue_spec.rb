@@ -50,7 +50,7 @@ RSpec.describe 'Umi::Funnel::OperatorQueue' do
                        created_at: as_of - 24.hours)
       detail = queue.show(1181)
       list = queue.index
-      expect(detail).to include(schema_version: 1, capabilities: { message_window_version: 1 })
+      expect(detail).to include(schema_version: 1, capabilities: { message_window_version: 1, ad_origin_window_version: 1 })
       expect(list[:capabilities]).to eq(detail[:capabilities])
       expect(detail[:conversation][:waiting]).to be_nil
       expect(list[:conversations].sole[:message_window]).to eq(detail[:conversation][:message_window])
@@ -92,6 +92,74 @@ RSpec.describe 'Umi::Funnel::OperatorQueue' do
       expect(result[:conversations].size).to eq(5)
       expect(result[:conversations].map { |row| row[:message_window][:state] }).to all(eq('standard_open'))
       expect(queries.size).to eq(2)
+    end
+
+    describe 'verified Meta ad-origin window' do
+      let(:origin_at) { as_of - 3.days }
+      let(:ad_attributes) do
+        { referral: { 'source' => 'ADS', 'type' => 'OPEN_THREAD', 'ad_id' => '120252251820030415' }, meta_source_timestamp: origin_at.iso8601(3) }
+      end
+      let(:instagram) do
+        create(:conversation, account: account, inbox: inbox, additional_attributes: { type: 'instagram_direct_message' })
+      end
+
+      around do |example|
+        with_modified_env(UMI_META_AD_ORIGIN_7D_VERIFIED_CHANNELS: 'messenger') { example.run }
+      end
+
+      def ad_incoming(thread, at: origin_at + 2.seconds)
+        create(:message, account: account, inbox: inbox, conversation: thread, message_type: :incoming, created_at: at,
+                         source_id: "mid-#{SecureRandom.hex(4)}", content_attributes: ad_attributes)
+      end
+
+      it 'keys window policy by messaging channel so verified Messenger does not open Page-linked Instagram on the same inbox' do
+        origin = ad_incoming(conversation)
+        ad_incoming(instagram)
+
+        rows = queue.index[:conversations].index_by { |row| row[:id] }
+        expect(rows[conversation.id][:message_window]).to include(messaging_channel: 'messenger', ad_origin_extension: 'verified',
+                                                                  ad_origin_message_id: origin.id, state: 'standard_open', can_reply: true,
+                                                                  standard_window_source: 'ad_origin_7d',
+                                                                  standard_expires_at: (origin_at + 7.days).utc.iso8601(6))
+        expect(rows[instagram.id][:message_window]).to include(messaging_channel: 'instagram', ad_origin_extension: 'unverified',
+                                                               state: 'closed', can_reply: false, ad_origin_expires_at: nil)
+        expect(queue.show(conversation.reload.display_id)[:conversation][:message_window]).to eq(rows[conversation.id][:message_window])
+      end
+
+      it 'agrees with the native reply gate for both channels' do
+        ad_incoming(conversation)
+        ad_incoming(instagram)
+        rows = travel_to(as_of) { Umi::Funnel::OperatorQueue.new(account_id: account.id, since: start).index[:conversations] }
+
+        expect(rows.pluck(:id)).to contain_exactly(conversation.id, instagram.id)
+        travel_to(as_of) do
+          rows.each { |row| expect(row[:message_window][:can_reply]).to eq(Conversation.find(row[:id]).can_reply?) }
+        end
+      end
+
+      it 'fails closed when an earlier resolved conversation exists on the same contact thread' do
+        earlier = create(:conversation, account: account, inbox: inbox, contact: conversation.contact,
+                                        contact_inbox: conversation.contact_inbox, status: :resolved, updated_at: start - 1.day)
+        create(:message, account: account, inbox: inbox, conversation: earlier, message_type: :incoming, created_at: origin_at - 1.day)
+        ad_incoming(conversation)
+
+        expect(queue.show(conversation.reload.display_id)[:conversation][:message_window])
+          .to include(ad_origin_extension: 'unverified', state: 'closed', can_reply: false)
+      end
+
+      it 'batch-loads contact thread evidence for a page of ad conversations in one query' do
+        threads = Array.new(4) { create(:conversation, account: account, inbox: inbox) }
+        threads.each { |thread| ad_incoming(thread) }
+        queries = []
+        subscriber = ->(*args) { queries << args.last[:sql] if args.last[:sql].match?(/SELECT .*FROM "messages"/m) }
+        result = travel_to(as_of) do
+          live_queue = Umi::Funnel::OperatorQueue.new(account_id: account.id, since: start)
+          ActiveSupport::Notifications.subscribed(subscriber, 'sql.active_record') { live_queue.index }
+        end
+
+        expect(result[:conversations].map { |row| row[:message_window][:ad_origin_extension] }).to all(eq('verified'))
+        expect(queries.size).to eq(3)
+      end
     end
   end
 

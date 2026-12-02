@@ -237,4 +237,90 @@ describe Umi::FbigAdAttribution do
       expect(Integrations::Facebook::MessageParser.new(json).message_referral).to be_nil
     end
   end
+
+  # The seven-day ad window starts at Meta's clock for the first message, not at Rails persistence, which lags the
+  # webhook. The capture is kept apart from external_created_at, which marks recovered history only.
+  describe 'live Meta source timestamp' do
+    let(:meta_ms) { 1_790_000_000_123 }
+    let(:meta_iso) { '2026-09-21T14:13:20.123Z' }
+
+    def messaging_with(timestamp)
+      build_event(referral: ad_referral).merge('timestamp' => timestamp)
+    end
+
+    it 'stores the Instagram webhook millisecond clock as UTC ISO-8601 without touching external_created_at' do
+      perform(messaging_with(meta_ms))
+
+      attributes = Message.last.content_attributes
+      expect(attributes['meta_source_timestamp']).to eq(meta_iso)
+      expect(attributes).not_to have_key('external_created_at')
+      expect(attributes).not_to have_key('umi_recovered')
+    end
+
+    it 'accepts the millisecond clock as a digit string' do
+      perform(messaging_with(meta_ms.to_s))
+
+      expect(Message.last.content_attributes['meta_source_timestamp']).to eq(meta_iso)
+    end
+
+    {
+      'ten-digit epoch seconds' => 1_790_000_000,
+      'an ISO-8601 string' => '2021-09-08T06:34:04+0000',
+      'a float' => 1_790_000_000_123.0,
+      'a millisecond clock before 2020' => 1_500_000_000_000,
+      'a millisecond clock after 2100' => 4_102_444_800_001,
+      'garbage' => 'soon',
+      'nothing' => nil
+    }.each do |description, timestamp|
+      it "stores no source clock for #{description}, silently" do
+        expect(ChatwootExceptionTracker).not_to receive(:new)
+
+        expect { perform(messaging_with(timestamp)) }.to change(Message, :count).by(1)
+        expect(Message.last.content_attributes['meta_source_timestamp']).to be_nil
+      end
+    end
+
+    it 'still persists the customer message and reports the failure when timestamp capture raises' do
+      allow(described_class).to receive(:meta_source_timestamp).and_raise(ArgumentError, 'clock')
+      tracker = instance_double(ChatwootExceptionTracker, capture_exception: nil)
+      expect(ChatwootExceptionTracker).to receive(:new).with(instance_of(ArgumentError), account: account).and_return(tracker)
+
+      expect { perform(messaging_with(meta_ms)) }.to change(Message, :count).by(1)
+      expect(Message.last.content_attributes).not_to have_key('meta_source_timestamp')
+      expect(Message.last.content_attributes['referral']).to include('ad_id' => '120252251820030415')
+    end
+
+    it 'captures nothing for an echo' do
+      perform(build_event(echo: true).merge('timestamp' => meta_ms), echo: true)
+
+      expect(Message.last.content_attributes).not_to have_key('meta_source_timestamp')
+    end
+
+    it 'captures nothing during heal replay, whose timestamps are Graph ISO strings rather than webhook clocks' do
+      messaging = messaging_with(meta_ms)
+      Umi::Fbig::RecoveryContext.set(inbox_id: inbox.id, source_id: messaging['message']['mid'], source_created_at: '2026-09-21T14:13:20Z') do
+        perform(messaging)
+      end
+
+      attributes = Message.last.content_attributes
+      expect(attributes).not_to have_key('meta_source_timestamp')
+      expect(attributes).to include('umi_recovered' => true, 'external_created_at' => '2026-09-21T14:13:20Z')
+    end
+
+    it 'stores the Facebook webhook clock read through the parser' do
+      facebook_channel = create(:channel_facebook_page, account: account)
+      response = Integrations::Facebook::MessageParser.new(
+        { messaging: { sender: { id: 'facebook-sender-2' }, recipient: { id: facebook_channel.page_id }, timestamp: meta_ms,
+                       message: { mid: 'facebook-message-2', text: 'Hello' } } }.to_json
+      )
+      allow(Koala::Facebook::API).to receive(:new).and_return(fb_object)
+      allow(fb_object).to receive(:get_object).and_return({ first_name: 'Jane', last_name: 'Dae' }.with_indifferent_access)
+
+      Messages::Facebook::MessageBuilder.new(response, facebook_channel.inbox).perform
+
+      attributes = facebook_channel.inbox.messages.find_by(source_id: 'facebook-message-2').content_attributes
+      expect(attributes['meta_source_timestamp']).to eq(meta_iso)
+      expect(attributes).not_to have_key('external_created_at')
+    end
+  end
 end

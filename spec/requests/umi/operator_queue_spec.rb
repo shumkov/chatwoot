@@ -33,7 +33,7 @@ RSpec.describe 'UMI operator queue', type: :request do
     get "#{url}/#{conversation.reload.display_id}", params: { since: since }, headers: user.create_new_auth_token
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body).to include('schema_version' => 1, 'account_id' => account.id,
-                                            'capabilities' => { 'message_window_version' => 1 })
+                                            'capabilities' => { 'message_window_version' => 1, 'ad_origin_window_version' => 1 })
     expect(response.parsed_body['conversation']['message_window']).to include(
       'state' => 'unrestricted', 'can_reply' => true, 'evaluated_at' => response.parsed_body['as_of']
     )
