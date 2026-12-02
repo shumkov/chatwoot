@@ -280,6 +280,16 @@ describe Umi::FbigAdAttribution do
       end
     end
 
+    it 'still persists the customer message and reports the failure when timestamp capture raises' do
+      allow(described_class).to receive(:meta_source_timestamp).and_raise(ArgumentError, 'clock')
+      tracker = instance_double(ChatwootExceptionTracker, capture_exception: nil)
+      expect(ChatwootExceptionTracker).to receive(:new).with(instance_of(ArgumentError), account: account).and_return(tracker)
+
+      expect { perform(messaging_with(meta_ms)) }.to change(Message, :count).by(1)
+      expect(Message.last.content_attributes).not_to have_key('meta_source_timestamp')
+      expect(Message.last.content_attributes['referral']).to include('ad_id' => '120252251820030415')
+    end
+
     it 'captures nothing for an echo' do
       perform(build_event(echo: true).merge('timestamp' => meta_ms), echo: true)
 

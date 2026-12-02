@@ -170,6 +170,62 @@ RSpec.describe 'Umi::Funnel::MetaAdOriginWindow' do
       expect(native_can_reply_at(origin_at + 3.days)).to be(false)
     end
 
+    # Heal replay stores recovered history at heal time, so only its recorded source time can place it before the ad.
+    context 'with healed history' do
+      let(:sibling) { create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox) }
+
+      { 'an earlier source time' => '2026-09-30T02:00:00Z', 'no source time' => nil,
+        'an unparseable source time' => 'unknown' }.each do |description, source|
+        it "fails closed on a healed message with #{description} in the same conversation" do
+          origin
+          incoming(origin_at + 1.hour, content_attributes: { umi_recovered: true, external_created_at: source }.compact)
+          incoming(origin_at + 2.hours)
+
+          # Recovered history without a source time also makes the chronology itself unknown.
+          result = window_at(origin_at + 3.days)
+          expect(result).to include(ad_origin_extension: 'unverified', ad_origin_expires_at: nil, can_reply: false)
+          expect(result[:state]).not_to eq('standard_open')
+          expect(native_can_reply_at(origin_at + 3.days)).to be(false)
+        end
+
+        it "fails closed on a healed message with #{description} in another conversation of the thread" do
+          origin
+          incoming(origin_at + 1.day, thread: sibling, content_attributes: { umi_recovered: true, external_created_at: source }.compact)
+
+          expect(window_at(origin_at + 3.days)).to include(ad_origin_extension: 'unverified', state: 'closed', can_reply: false)
+          expect(native_can_reply_at(origin_at + 3.days)).to be(false)
+        end
+      end
+
+      it 'keeps the ad origin verified when healed history is provably later than the ad message' do
+        origin
+        later = (origin_at + 1.hour).utc.iso8601
+        incoming(origin_at + 2.hours, content_attributes: { umi_recovered: true, external_created_at: later })
+        incoming(origin_at + 1.day, thread: sibling, content_attributes: { umi_recovered: true, external_created_at: later })
+        incoming(origin_at + 1.day + 1.hour)
+
+        expect(window_at(origin_at + 3.days)).to include(ad_origin_extension: 'verified', state: 'standard_open')
+      end
+    end
+
+    it 'does not let an out-of-range Meta clock in another conversation hide a valid earlier one' do
+      origin
+      sibling = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox)
+      incoming(origin_at + 1.day, thread: sibling, content_attributes: { meta_source_timestamp: '1970-01-20T08:13:20.000Z' })
+      incoming(origin_at + 1.day + 1.minute, thread: sibling, content_attributes: { meta_source_timestamp: (origin_at - 1.minute).iso8601(3) })
+
+      expect(window_at(origin_at + 3.days)).to include(ad_origin_extension: 'unverified', state: 'closed')
+    end
+
+    it 'never treats a message from another conversation as the ad origin' do
+      origin
+      foreign = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox)
+      evaluator = Umi::Funnel::MetaAdOriginWindow.new(conversation: foreign, as_of: origin_at + 3.days, incoming: [origin],
+                                                      entitlement: 'verified', siblings: [])
+
+      expect(evaluator.perform(nil)).to include(ad_origin_extension: 'unverified', ad_origin_expires_at: nil)
+    end
+
     [['deleted', { deleted: true }, {}], ['recovered', { umi_recovered: true, external_created_at: '2026-10-01T02:00:00Z' }, {}],
      ['private', {}, { private: true }], ['sourceless', {}, { source_id: nil }]].each do |kind, extra, columns|
       it "never grants seven days from a #{kind} ad message" do
@@ -282,6 +338,14 @@ RSpec.describe 'Umi::Funnel::MetaAdOriginWindow' do
   end
 
   describe '5. first-message clock origin' do
+    it 'starts from the Rails time when Meta stamped the message later than it was stored' do
+      skewed = incoming(origin_at, content_attributes: { referral: ad_referral, meta_source_timestamp: (origin_at + 10.seconds).iso8601(3) })
+
+      expect(window_at(origin_at + 3.days)).to include(ad_origin_extension: 'verified', ad_origin_message_id: skewed.id,
+                                                       ad_origin_at: origin_at.iso8601(6), ad_origin_expires_at: (origin_at + 7.days).iso8601(6))
+      expect(window_at(origin_at + 7.days)).to include(state: 'closed', can_reply: false)
+    end
+
     it 'does not restart seven days from a second message twelve hours later' do
       origin
       incoming(origin_at + 12.hours, content_attributes: { meta_source_timestamp: (origin_at + 12.hours).iso8601(3) })

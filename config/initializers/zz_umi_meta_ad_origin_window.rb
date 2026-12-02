@@ -8,6 +8,11 @@ Rails.application.reloader.to_prepare do
     raise 'UMI zz_umi_meta_ad_origin_window: Conversations::MessageWindowService#can_reply?/messaging_window changed — rebase the patch.'
   end
 
+  # Messenger capture reads the clock through `try`, so a renamed parser method would silently store nothing.
+  unless Integrations::Facebook::MessageParser.method_defined?(:time_stamp)
+    raise 'UMI zz_umi_meta_ad_origin_window: Integrations::Facebook::MessageParser#time_stamp no longer exists — rebase the patch.'
+  end
+
   # A malformed allowlist must stop boot rather than surface later as a reply-gate error.
   Umi::Funnel::MetaAdOriginWindow.verified_channels
 

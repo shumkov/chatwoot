@@ -24,10 +24,13 @@ class Umi::Funnel::MetaAdOriginWindow
   # Meta webhooks stamp epoch milliseconds; anything outside 2020..2100 is a unit or payload error, never a clock.
   SOURCE_MILLISECONDS = (1_577_836_800_000..4_102_444_800_000)
   SOURCE_TIMESTAMP_SQL_FORMAT = '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'
+  SOURCE_TIMESTAMP_SQL_RANGE = [SOURCE_MILLISECONDS.begin, SOURCE_MILLISECONDS.end].map { |ms| Time.at(ms / 1000).utc.iso8601(3) }.freeze
+  # Heal replay records Graph's created_time as Time#iso8601 in UTC; any other shape cannot be ordered and fails closed.
+  RECOVERED_SOURCE_SQL_FORMAT = '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
   # Message's store coder wraps its JSON as a string, so key operators need the decoded value.
   CONTENT_ATTRIBUTES_SQL = "CASE WHEN json_typeof(messages.content_attributes) = 'string' " \
                            "THEN (messages.content_attributes #>> '{}')::json ELSE messages.content_attributes END"
-  Sibling = Struct.new(:first_at, :first_id, :earliest_source_at)
+  Sibling = Struct.new(:first_at, :first_id, :earliest_source_at, :recovered_source_unknown, :earliest_recovered_at)
 
   def self.verified_channels
     raw = ENV.fetch(CHANNELS_ENV, '')
@@ -78,24 +81,44 @@ class Umi::Funnel::MetaAdOriginWindow
     conversations.to_h do |conversation|
       thread = [conversation.account_id, conversation.inbox_id, conversation.contact_inbox_id]
       matches = rows.select { |row| row.first(3) == thread && row[3] != conversation.id }
-      [conversation.id, matches.map { |row| Sibling.new(row[4], row[5], source_time(row[6])) }]
+      [conversation.id, matches.map { |row| sibling(row) }]
     end
+  end
+
+  def self.sibling(row)
+    recovered_at = Time.iso8601(row[8]) if row[8]
+    Sibling.new(row[4], row[5], source_time(row[6]), row[7], recovered_at)
+  rescue ArgumentError
+    Sibling.new(row[4], row[5], source_time(row[6]), true, nil)
   end
 
   def self.sibling_rows(conversations, as_of)
     threads = conversations.filter_map(&:contact_inbox_id).uniq
     return [] if threads.empty?
 
-    source = "(#{CONTENT_ATTRIBUTES_SQL}) ->> 'meta_source_timestamp'"
+    account_ids = conversations.map(&:account_id).uniq
     keys = %w[conversations.account_id conversations.inbox_id conversations.contact_inbox_id messages.conversation_id]
     Message.incoming.joins(:conversation).reorder(nil)
-           .where(created_at: ..as_of, conversations: { account_id: conversations.map(&:account_id).uniq,
-                                                        inbox_id: conversations.map(&:inbox_id).uniq, contact_inbox_id: threads })
+           .where(account_id: account_ids, created_at: ..as_of,
+                  conversations: { account_id: account_ids, inbox_id: conversations.map(&:inbox_id).uniq, contact_inbox_id: threads })
            .group(*keys)
            .pluck(*keys, Arel.sql('MIN(messages.created_at)'), Arel.sql('(ARRAY_AGG(messages.id ORDER BY messages.created_at, messages.id))[1]'),
-                  Arel.sql("MIN(CASE WHEN #{source} ~ '#{SOURCE_TIMESTAMP_SQL_FORMAT}' THEN #{source} END)"))
+                  *sibling_source_sql)
   end
-  private_class_method :sibling_rows
+
+  # Earliest in-range Meta clock, whether any recovered incoming lacks an orderable source time, and the earliest
+  # recovered source time. Fixed-width UTC text keeps MIN chronological.
+  def self.sibling_source_sql
+    attributes = "(#{CONTENT_ATTRIBUTES_SQL})"
+    source = "#{attributes} ->> 'meta_source_timestamp'"
+    recovered = "(#{attributes} ->> 'umi_recovered') = 'true'"
+    recovered_source = "#{attributes} ->> 'external_created_at'"
+    first, last = SOURCE_TIMESTAMP_SQL_RANGE
+    [Arel.sql("MIN(CASE WHEN #{source} ~ '#{SOURCE_TIMESTAMP_SQL_FORMAT}' AND #{source} BETWEEN '#{first}' AND '#{last}' THEN #{source} END)"),
+     Arel.sql("BOOL_OR(#{recovered} AND (#{recovered_source} IS NULL OR #{recovered_source} !~ '#{RECOVERED_SOURCE_SQL_FORMAT}'))"),
+     Arel.sql("MIN(CASE WHEN #{recovered} AND #{recovered_source} ~ '#{RECOVERED_SOURCE_SQL_FORMAT}' THEN #{recovered_source} END)")]
+  end
+  private_class_method :sibling, :sibling_rows, :sibling_source_sql
 
   def self.verified_expiry(conversation, as_of)
     return unless entitlement(conversation) == 'verified'
@@ -164,12 +187,17 @@ class Umi::Funnel::MetaAdOriginWindow
   end
 
   def verified?
-    @entitlement == 'verified' && clean_origin? && origin_time.present? && thread_first? && !earlier_source_elsewhere?
+    @entitlement == 'verified' && own_origin? && clean_origin? && origin_time.present? && thread_first? &&
+      !unprovable_recovered_history? && !earlier_source_elsewhere?
+  end
+
+  def own_origin?
+    origin.account_id == @conversation.account_id && origin.inbox_id == @conversation.inbox_id && origin.conversation_id == @conversation.id
   end
 
   def clean_origin?
     attributes = origin.content_attributes
-    !origin.private? && !attributes['deleted'] && attributes['umi_recovered'] != true && origin.source_id.present?
+    origin.incoming? && !origin.private? && !attributes['deleted'] && attributes['umi_recovered'] != true && origin.source_id.present?
   end
 
   # Any incoming before the ad message anywhere on the contact thread means the ad tap did not start the thread.
@@ -178,11 +206,27 @@ class Umi::Funnel::MetaAdOriginWindow
       siblings.none? { |sibling| ([sibling.first_at, sibling.first_id] <=> [origin.created_at, origin.id]).negative? }
   end
 
+  # Healed history is stored at heal time, so only its recorded source time can prove it came after the ad message.
+  def unprovable_recovered_history?
+    others.any? { |message| unprovable_recovered?(message) } || siblings.any?(&:recovered_source_unknown)
+  end
+
   # Webhooks are not delivered in order, so a message stored later may still carry an earlier Meta clock.
   def earlier_source_elsewhere?
-    others = @incoming.reject { |message| message.id == origin.id }
-                      .map { |message| self.class.source_time(message.content_attributes['meta_source_timestamp']) }
-    (others + siblings.map(&:earliest_source_at)).compact.any? { |time| time < origin_time }
+    times = others.map { |message| self.class.source_time(message.content_attributes['meta_source_timestamp']) } +
+            siblings.flat_map { |sibling| [sibling.earliest_source_at, sibling.earliest_recovered_at] }
+    times.compact.any? { |time| time < origin_time }
+  end
+
+  def others
+    @incoming.reject { |message| message.id == origin.id }
+  end
+
+  def unprovable_recovered?(message)
+    return false unless message.content_attributes['umi_recovered'] == true
+
+    source = Umi::Funnel::EventRecorder.source_time(message.content_attributes['external_created_at'])
+    source.nil? || source < origin_time
   end
 
   def siblings

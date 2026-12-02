@@ -232,6 +232,9 @@ module Umi::FbigAdAttribution
       return params unless timestamp
 
       params.merge(content_attributes: params[:content_attributes].to_h.merge(meta_source_timestamp: timestamp))
+    rescue StandardError => e
+      umi_report_attribution_failure(:source_timestamp_capture_failed, e)
+      params
     end
 
     def umi_report_attribution_failure(stage, error)

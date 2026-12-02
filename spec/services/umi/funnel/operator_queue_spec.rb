@@ -131,6 +131,7 @@ RSpec.describe 'Umi::Funnel::OperatorQueue' do
         ad_incoming(instagram)
         rows = travel_to(as_of) { Umi::Funnel::OperatorQueue.new(account_id: account.id, since: start).index[:conversations] }
 
+        expect(rows.pluck(:id)).to contain_exactly(conversation.id, instagram.id)
         travel_to(as_of) do
           rows.each { |row| expect(row[:message_window][:can_reply]).to eq(Conversation.find(row[:id]).can_reply?) }
         end
