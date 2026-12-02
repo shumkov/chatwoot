@@ -15,8 +15,10 @@ class Umi::Funnel::PurchaseSource
     @state = state
   end
 
+  # Reads Shopify inline, so the background reconcile job would only repeat the same calls.
   def refresh
-    Umi::Shopify::OrderFinancialStateService.request(account_id: state.account_id, shop_domain: state.shop_domain, order_id: state.shopify_order_id)
+    Umi::Shopify::OrderFinancialStateService.request(account_id: state.account_id, shop_domain: state.shop_domain,
+                                                     order_id: state.shopify_order_id, enqueue: false)
     Umi::Shopify::OrderFinancialStateService.new(state).perform
     true
   rescue StandardError
@@ -29,9 +31,7 @@ class Umi::Funnel::PurchaseSource
     state.class.transaction do
       state.class.connection.execute("SELECT pg_advisory_xact_lock(74219, #{state.id.to_i})")
       state.reload
-      @link = Umi::ShopifyOrderAttribution.find_by(account_id: state.account_id, shop_domain: state.shop_domain,
-                                                   shopify_order_id: state.shopify_order_id)
-      @contact = Contact.find_by(id: link&.contact_id || state.paid_event&.contact_id, account_id: state.account_id)
+      load_identity
       operation = lambda do
         state.lock!
         @event = state.paid_event&.reload
@@ -55,32 +55,36 @@ class Umi::Funnel::PurchaseSource
   end
 
   def financial_reason
-    return 'redacted' if state.redacted_at || event&.redacted_at
-    return 'financial_identity_conflict' unless link && binding_valid?(binding) && state.snapshot['identity_hold'].blank?
-    return 'payment_not_verified' unless event && event.event_type == 'order_paid' && event.provenance == 'shopify' &&
-                                         event.account_id == link.account_id && event.contact_id == link.contact_id &&
-                                         event.conversation_id == link.conversation_id && event.payload['shop_domain'] == link.shop_domain &&
-                                         event.payload['order_id'].to_s == link.shopify_order_id
-    return 'financial_observation_stale' if state.last_error.present? || !state.reconciled_at ||
-                                            state.reconciliation_requested_at > state.reconciled_at || observed_at.nil? || observed_at < 5.minutes.ago
-    return 'payment_not_verified' unless %w[paid partially_refunded refunded].include?(state.snapshot['classification'])
-
-    source = state.snapshot['order_source'].to_h
-    return 'purchase_source_unknown' unless source.key?('checkout_id') && source.key?('source_name') && source['source_name'].present?
-    return 'website_checkout' if !source['checkout_id'].nil? || %w[web checkout online_store].include?(source['source_name'])
-
-    nil
+    identity_reason || observation_reason
   end
 
   def active?
-    data = command&.content_attributes&.[](Umi::Funnel::SettlementCommand::KEY)
-    data.is_a?(Hash) && data['status'] == 'accepted' && data['verb'] == 'confirm' &&
-      Umi::Funnel::SettlementCommand.registered?(command, data) && binding_valid?(data)
+    settled?('confirm')
+  end
+
+  def canceled?
+    settled?('cancel')
   end
 
   def reason
-    financial_reason || (!active? && 'chat_settlement_unconfirmed') || (!valid_evidence?(evidence) && 'purchase_evidence_missing') ||
-      (self.class.channels.exclude?(evidence.payload['messaging_channel']) && 'purchase_channel_disabled')
+    financial_reason || settlement_reason
+  end
+
+  # The hold reason that local rows alone can establish. A nil result means only a fresh Shopify read can decide.
+  def local_reason(occurred_at: nil)
+    return 'redacted' if state.redacted_at || event&.redacted_at
+    return 'event_too_old' if occurred_at && occurred_at < 7.days.ago
+
+    identity_reason || settlement_reason
+  end
+
+  # Lock-free variant for deciding whether a Shopify read is worth making; it never authorizes a dispatch.
+  def local_reason_unlocked(paid_event)
+    load_identity
+    @event = paid_event
+    @command = Message.find_by(id: link&.settlement_command_message_id)
+    @evidence = Umi::ConversationEvent.find_by(id: @command&.content_attributes&.[](Umi::Funnel::SettlementCommand::KEY).to_h['evidence_event_id'])
+    local_reason(occurred_at: paid_event.occurred_at)
   end
 
   def valid_evidence?(candidate)
@@ -102,6 +106,48 @@ class Umi::Funnel::PurchaseSource
   end
 
   private
+
+  def identity_reason
+    return 'redacted' if state.redacted_at || event&.redacted_at
+    return 'financial_identity_conflict' unless link && binding_valid?(binding) && state.snapshot['identity_hold'].blank?
+    return 'payment_not_verified' unless event && event.event_type == 'order_paid' && event.provenance == 'shopify' &&
+                                         event.account_id == link.account_id && event.contact_id == link.contact_id &&
+                                         event.conversation_id == link.conversation_id && event.payload['shop_domain'] == link.shop_domain &&
+                                         event.payload['order_id'].to_s == link.shopify_order_id
+
+    nil
+  end
+
+  def observation_reason
+    return 'financial_observation_stale' if state.last_error.present? || !state.reconciled_at ||
+                                            state.reconciliation_requested_at > state.reconciled_at || observed_at.nil? || observed_at < 5.minutes.ago
+    return 'payment_not_verified' unless %w[paid partially_refunded refunded].include?(state.snapshot['classification'])
+
+    source = state.snapshot['order_source'].to_h
+    return 'purchase_source_unknown' unless source.key?('checkout_id') && source.key?('source_name') && source['source_name'].present?
+    return 'website_checkout' if !source['checkout_id'].nil? || %w[web checkout online_store].include?(source['source_name'])
+
+    nil
+  end
+
+  def settlement_reason
+    return (canceled? ? 'chat_settlement_canceled' : 'chat_settlement_unconfirmed') unless active?
+    return 'purchase_evidence_missing' unless valid_evidence?(evidence)
+
+    'purchase_channel_disabled' if self.class.channels.exclude?(evidence.payload['messaging_channel'])
+  end
+
+  def settled?(verb)
+    data = command&.content_attributes&.[](Umi::Funnel::SettlementCommand::KEY)
+    data.is_a?(Hash) && data['status'] == 'accepted' && data['verb'] == verb &&
+      Umi::Funnel::SettlementCommand.registered?(command, data) && binding_valid?(data)
+  end
+
+  def load_identity
+    @link = Umi::ShopifyOrderAttribution.find_by(account_id: state.account_id, shop_domain: state.shop_domain,
+                                                 shopify_order_id: state.shopify_order_id)
+    @contact = Contact.find_by(id: link&.contact_id || state.paid_event&.contact_id, account_id: state.account_id)
+  end
 
   def observed_at
     Time.iso8601(state.snapshot['observed_at'])

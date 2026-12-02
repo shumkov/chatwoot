@@ -6,7 +6,7 @@ class Umi::Shopify::OrderFinancialStateService
   SNAPSHOT_FIELDS = %w[classification review_reasons currency original_order_value current_order_value captured refunded net_cash
                        last_payment_at order_created_at order_updated_at paid_basket shopify_customer_id order_source].freeze
 
-  def self.request(account_id:, shop_domain:, order_id:)
+  def self.request(account_id:, shop_domain:, order_id:, enqueue: true)
     return unless Umi::Funnel::Configuration.enabled?(account_id)
 
     raise ArgumentError, 'Invalid order ID' unless order_id.to_s.match?(/\A[1-9]\d*\z/)
@@ -17,6 +17,8 @@ class Umi::Shopify::OrderFinancialStateService
       row.reconciliation_requested_at = Time.current
     end
     state.with_lock { state.update!(reconciliation_requested_at: Time.current, last_error: nil) }
+    return state unless enqueue
+
     begin
       Umi::Shopify::OrderFinancialReconcileJob.perform_later(state.id)
     rescue StandardError => e
