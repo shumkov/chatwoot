@@ -272,9 +272,10 @@ RSpec.describe 'Funnel automation' do # rubocop:disable RSpec/DescribeClass
   it 'limits dispatch and due readback enqueues to one hundred oldest rows each' do
     delivery
     101.times do |index|
-      source = Umi::ConversationEvent.record!(account_id: account.id, contact_id: contact.id, event_type: 'order_paid',
-                                              occurrence_key: "paid:#{index}", occurred_at: 1.hour.ago, observed_at: Time.current,
-                                              provenance: 'shopify', payload: { currency: 'THB', value: '1.0' })
+      source = Umi::ConversationEvent.record!(account_id: account.id, contact_id: contact.id, conversation_id: conversation.id,
+                                              event_type: 'conversation_qualified', occurrence_key: "qualified:#{index}",
+                                              occurred_at: 1.hour.ago, observed_at: Time.current, provenance: 'operator',
+                                              payload: event.payload)
       source.conversion_deliveries.find_by!(destination: 'klaviyo').update!(state: 'accepted', destination_key: 'PROFILE1',
                                                                             accepted_at: 10.minutes.ago)
     end

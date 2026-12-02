@@ -12,7 +12,14 @@ class Umi::Funnel::DeliveryService
   def prepare(automatic: false)
     return @delivery unless @delivery.reload.state == 'pending'
 
-    @purchase_refresh_failed = !refresh_purchase_source if purchase? && purchase_enabled?
+    @purchase_refresh_failed = @purchase_refresh_skipped = false
+    if purchase? && purchase_enabled?
+      if purchase_refresh_needed?(automatic: automatic)
+        @purchase_refresh_failed = !refresh_purchase_source
+      else
+        @purchase_refresh_skipped = true
+      end
+    end
     event = @delivery.conversation_event
     contact = Contact.find_by(id: event.contact_id, account_id: event.account_id)
     if automatic && @delivery.destination == 'klaviyo' && ready_for_schedule?
@@ -95,6 +102,12 @@ class Umi::Funnel::DeliveryService
       next unless Umi::Funnel::DeliveryAutomation.enabled?(@delivery.destination)
       next if purchase? && !purchase_enabled?
       next if ineligible!(source, owner)
+
+      if purchase?
+        same = @purchase_source&.event&.id == source.id
+        local = same ? @purchase_source.local_reason(occurred_at: source.occurred_at) : 'purchase_source_unknown'
+        next mark!('pending', local) if local
+      end
 
       if @delivery.destination == 'klaviyo' && owner.additional_attributes['umi_klaviyo_profile_id'].blank?
         mark!('pending', 'profile_unbound')
@@ -183,6 +196,20 @@ class Umi::Funnel::DeliveryService
     Umi::Funnel::DeliveryAutomation.enabled?('meta') && Umi::Funnel::PurchaseSource.channels.any?
   end
 
+  # Only local rows decide here, so a Purchase that Shopify cannot unblock costs no Shopify read.
+  def purchase_refresh_needed?(automatic:)
+    return false if automatic && Umi::Funnel::DeliveryAutomation::PENDING_REASONS.exclude?(@delivery.reason)
+
+    event = @delivery.conversation_event
+    return false unless Umi::Funnel::Configuration.enabled?(event.account_id)
+    return false if event.redacted_at || !event.occurred_at || event.occurred_at > Time.current || event.occurred_at < 7.days.ago ||
+                    event.occurred_at < Umi::Funnel::Configuration.started_at || %w[recovered historical].include?(event.provenance) ||
+                    event.contact_id.blank?
+
+    state = Umi::ShopifyOrderFinancialState.find_by(account_id: event.account_id, paid_event_id: event.id)
+    state.present? && Umi::Funnel::PurchaseSource.new(state).local_reason_unlocked(event).nil?
+  end
+
   def refresh_purchase_source
     state = Umi::ShopifyOrderFinancialState.find_by(account_id: @delivery.conversation_event.account_id,
                                                     paid_event_id: @delivery.conversation_event_id)
@@ -200,6 +227,7 @@ class Umi::Funnel::DeliveryService
   end
 
   def with_source_lock
+    @purchase_source = nil
     if purchase?
       state = Umi::ShopifyOrderFinancialState.find_by(account_id: @delivery.conversation_event.account_id,
                                                       paid_event_id: @delivery.conversation_event_id)
@@ -224,6 +252,7 @@ class Umi::Funnel::DeliveryService
     return mark!('excluded', 'future_event_time') if event.occurred_at > Time.current
     return mark!('excluded', 'pre_boundary') if event.occurred_at < Umi::Funnel::Configuration.started_at
     return mark!('excluded', 'historical_event') if %w[recovered historical].include?(event.provenance)
+    return mark!('pending', 'event_too_old') if purchase? && event.occurred_at < 7.days.ago
     return mark!('pending', 'identity_unlinked') if event.contact_id.nil?
     return mark!('excluded', 'identity_missing') unless contact && event.contact_id == contact.id
 
@@ -294,12 +323,14 @@ class Umi::Funnel::DeliveryService
     end
     reason = if @purchase_refresh_failed
                'financial_observation_stale'
-             elsif @purchase_source && @purchase_source.event&.id == event.id
-               @purchase_source.reason
-             else
+             elsif @purchase_source&.event&.id != event.id
                'purchase_source_unknown'
+             elsif @purchase_refresh_skipped
+               # The source looked locally ineligible before the lock, so anything that cleared since then still needs a fresh read.
+               @purchase_source.local_reason(occurred_at: event.occurred_at) || 'financial_observation_stale'
+             else
+               @purchase_source.reason
              end
-    reason ||= 'event_too_old' if event.occurred_at < 7.days.ago
     if reason
       mark!('pending', reason)
       return []

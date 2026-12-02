@@ -394,4 +394,108 @@ RSpec.describe Umi::Funnel::SettlementCommand do # rubocop:disable RSpec/Multipl
     Umi::Funnel::Privacy.redact_orphans!
     expect(Message.where(id: [extra.id, response_id])).to be_empty
   end
+
+  # Meta Purchase rows that only an operator or a new order link can unblock must not reach Shopify every automation pass.
+  { 'unattributed' => 'financial_identity_conflict', 'unconfirmed' => 'chat_settlement_unconfirmed', 'canceled' => 'chat_settlement_canceled',
+    'cancel_deleted' => 'chat_settlement_unconfirmed', 'evidence_missing' => 'purchase_evidence_missing',
+    'channel_disabled' => 'purchase_channel_disabled' }.each do |condition, reason|
+    it "holds a #{condition} Purchase locally without scheduling it or reading Shopify" do
+      incoming.update!(content_attributes: { deleted: true }) if condition == 'evidence_missing'
+      if %w[unattributed unconfirmed].include?(condition)
+        Umi::Shopify::OrderFinancialStateService.new(
+          Umi::Shopify::OrderFinancialStateService.request(account_id: account.id, shop_domain: hook.reference_id, order_id: '1001')
+        ).perform
+      else
+        described_class.new(note).perform
+      end
+      link.destroy! if condition == 'unattributed'
+      if condition.start_with?('cancel')
+        cancel = create(:message, account: account, inbox: inbox, conversation: conversation, sender: actor, message_type: :outgoing,
+                                  private: true, content: '/paid-in-chat cancel #1234')
+        described_class.register(cancel, actor)
+        described_class.new(cancel).perform
+        cancel.update!(content: 'Deleted', content_attributes: { deleted: true }) if condition == 'cancel_deleted'
+      end
+      clear_enqueued_jobs
+      reads = 0
+      allow(Umi::Shopify::ClientFactory).to receive(:client_for) do
+        reads += 1
+        shopify
+      end
+      travel(10.minutes) do
+        with_modified_env UMI_FUNNEL_META_PURCHASE_CHANNELS: condition == 'channel_disabled' ? 'instagram' : 'messenger' do
+          Umi::Funnel::DeliveryAutomation.enqueue
+          expect(delivery.reload).to have_attributes(state: 'pending', reason: reason)
+          Umi::Funnel::DeliveryService.new(delivery).prepare(automatic: true)
+          Umi::Funnel::DeliveryService.new(delivery).dispatch
+        end
+      end
+      expect(delivery.reload).to have_attributes(state: 'pending', reason: reason, attempt_count: 0, payload: {})
+      expect(enqueued_jobs.pluck(:job)).not_to include(Umi::Funnel::DeliveryJob, Umi::Shopify::OrderFinancialReconcileJob)
+      expect(reads).to eq(0)
+    end
+  end
+
+  %w[unattributed unlinked].each do |condition|
+    it "retires a week-old #{condition} Purchase from automation instead of polling it forever" do
+      order['created_at'] = 9.days.ago.iso8601
+      transactions.first['processed_at'] = 8.days.ago.iso8601
+      with_modified_env UMI_FUNNEL_STARTED_AT: 30.days.ago.utc.iso8601, UMI_FUNNEL_META_PURCHASE_CHANNELS: 'messenger' do
+        link.destroy! if condition == 'unlinked'
+        Umi::Shopify::OrderFinancialStateService.new(
+          Umi::Shopify::OrderFinancialStateService.request(account_id: account.id, shop_domain: hook.reference_id, order_id: '1001')
+        ).perform
+        link.destroy! if condition == 'unattributed'
+        expect(state.paid_event.contact_id.nil?).to eq(condition == 'unlinked')
+        clear_enqueued_jobs
+        Umi::Funnel::DeliveryAutomation.enqueue
+        expect(delivery.reload).to have_attributes(state: 'pending', reason: 'event_too_old')
+        expect { Umi::Funnel::DeliveryAutomation.enqueue }.not_to(change { delivery.reload.updated_at })
+      end
+      expect(enqueued_jobs.pluck(:job)).not_to include(Umi::Funnel::DeliveryJob, Umi::Shopify::OrderFinancialReconcileJob)
+    end
+  end
+
+  it 'reconciles a confirmed Purchase synchronously once without also queueing the same Shopify read' do
+    described_class.new(note).perform
+    request = stub_request(:post, 'https://graph.facebook.com/v23.0/789/events').to_return(status: 200, body: '{"events_received":1}')
+    clear_enqueued_jobs
+    allow(Umi::Shopify::PaidOrderReport).to receive(:new).and_call_original
+    travel(10.minutes) do
+      with_modified_env UMI_FUNNEL_META_PURCHASE_CHANNELS: 'messenger' do
+        expect { Umi::Funnel::DeliveryAutomation.enqueue }.to have_enqueued_job(Umi::Funnel::DeliveryJob).with(delivery.id)
+        Umi::Funnel::DeliveryJob.perform_now(delivery.id)
+      end
+      expect(state.reload.reconciled_at).to eq(state.reconciliation_requested_at)
+      expect(state.reconciliation_requested_at).to be_within(1.second).of(Time.current)
+    end
+    expect(Umi::Shopify::PaidOrderReport).to have_received(:new).once
+    expect(enqueued_jobs.pluck(:job)).not_to include(Umi::Shopify::OrderFinancialReconcileJob)
+    expect(request).to have_been_requested.once
+    expect(delivery.reload).to have_attributes(state: 'accepted', attempt_count: 1)
+  end
+
+  it 'does not queue a duplicate financial read when a settlement command refreshes synchronously' do
+    clear_enqueued_jobs
+    expect { described_class.new(note).perform }.not_to have_enqueued_job(Umi::Shopify::OrderFinancialReconcileJob)
+    expect(state.reload).to have_attributes(last_error: nil, reconciled_at: state.reconciliation_requested_at)
+  end
+
+  it 'does not dispatch a Purchase confirmed after its skipped refresh without a fresh Shopify read' do
+    Umi::Shopify::OrderFinancialStateService.new(
+      Umi::Shopify::OrderFinancialStateService.request(account_id: account.id, shop_domain: hook.reference_id, order_id: '1001')
+    ).perform
+    service = Umi::Funnel::DeliveryService.new(delivery)
+    confirmed = false
+    allow(service).to receive(:with_source_lock).and_wrap_original do |method, &block|
+      described_class.new(note).perform unless confirmed
+      confirmed = true
+      method.call(&block)
+    end
+    with_modified_env UMI_FUNNEL_META_PURCHASE_CHANNELS: 'messenger' do
+      service.prepare
+    end
+    expect(link.reload.settlement_command_message_id).to eq(note.id)
+    expect(delivery.reload).to have_attributes(state: 'pending', reason: 'financial_observation_stale', payload: {})
+  end
 end
