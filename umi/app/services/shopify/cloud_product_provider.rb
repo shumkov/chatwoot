@@ -12,7 +12,7 @@ module Umi::Shopify::CloudProductProvider
       body[:type] = 'text'
       body[:text] = { body: message.content }
     end
-    response = HTTParty.post("#{phone_id_path('v24.0')}/messages", headers: api_headers, body: body.to_json, timeout: 30)
+    response = HTTParty.post("#{phone_id_path('v24.0')}/messages", headers: api_headers, body: with_messaging_account_id(body).to_json, timeout: 30)
     product_share_response(response)
   end
 

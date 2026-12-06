@@ -1,4 +1,4 @@
-class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseService
+class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseService # rubocop:disable Metrics/ClassLength
   def send_message(phone_number, message)
     @message = message
 
@@ -25,7 +25,7 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
     response = HTTParty.post(
       "#{phone_id_path}/messages",
       headers: api_headers,
-      body: request_body.to_json
+      body: with_messaging_account_id(request_body).to_json
     )
 
     process_response(response, message)
@@ -121,17 +121,24 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
     "#{api_base_path}/v14.0/#{whatsapp_channel.provider_config['business_account_id']}"
   end
 
+  # One phone number can serve several Meta Messaging accounts; without this key a token that reaches
+  # more than one of them gets "Application does not have permission for this action" on /messages.
+  def with_messaging_account_id(body)
+    business_account_id = whatsapp_channel.provider_config['business_account_id']
+    business_account_id.present? ? body.merge(messaging_account_id: business_account_id) : body
+  end
+
   def send_text_message(phone_number, message)
     response = HTTParty.post(
       "#{phone_id_path}/messages",
       headers: api_headers,
-      body: {
+      body: with_messaging_account_id(
         messaging_product: 'whatsapp',
         context: whatsapp_reply_context(message),
         to: phone_number,
         text: { body: message.outgoing_content },
         type: 'text'
-      }.to_json
+      ).to_json
     )
 
     process_response(response, message)
@@ -145,13 +152,13 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
     response = HTTParty.post(
       "#{phone_id_path('v24.0')}/messages",
       headers: api_headers,
-      body: {
+      body: with_messaging_account_id(
         :messaging_product => 'whatsapp',
         :context => whatsapp_reply_context(message),
         'to' => phone_number,
         'type' => type,
         type.to_s => type_content
-      }.to_json
+      ).to_json
     )
 
     process_response(response, message)
@@ -241,12 +248,12 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
     response = HTTParty.post(
       "#{phone_id_path}/messages",
       headers: api_headers,
-      body: {
+      body: with_messaging_account_id(
         messaging_product: 'whatsapp',
         to: phone_number,
         interactive: payload,
         type: 'interactive'
-      }.to_json
+      ).to_json
     )
 
     process_response(response, message)
