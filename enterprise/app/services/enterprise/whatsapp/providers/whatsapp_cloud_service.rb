@@ -79,7 +79,7 @@ module Enterprise::Whatsapp::Providers::WhatsappCloudService
   end
 
   def permission_request_body(to_phone_number, body_text)
-    {
+    with_messaging_account_id(
       messaging_product: 'whatsapp', recipient_type: 'individual', to: to_phone_number,
       type: 'interactive',
       interactive: {
@@ -87,7 +87,7 @@ module Enterprise::Whatsapp::Providers::WhatsappCloudService
         action: { name: 'call_permission_request' },
         body: { text: body_text }
       }
-    }.to_json
+    ).to_json
   end
 
   def initiate_call_body(to_phone_number, sdp_offer)

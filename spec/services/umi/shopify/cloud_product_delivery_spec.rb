@@ -88,6 +88,7 @@ RSpec.describe Umi::Shopify::CloudProductDelivery do
     end
     expect(service.send_product_share('66123456789', message)).to eq('message_id' => 'wamid.share')
     expect(requests.last['type']).to eq('image')
+    expect(requests.last['messaging_account_id']).to eq(channel.provider_config['business_account_id'])
     expect(requests.last.fetch('image')).to include('link' => card['image_url'])
     expect(requests.last.dig('image', 'caption')).to include(url)
     expect(requests.length).to eq(1)
@@ -103,6 +104,7 @@ RSpec.describe Umi::Shopify::CloudProductDelivery do
     end
     expect(service.send_product_share('66123456789', message)).to eq('message_id' => 'wamid.share')
     expect(requests.last['type']).to eq('text')
+    expect(requests.last['messaging_account_id']).to eq(channel.provider_config['business_account_id'])
     expect(requests.last.dig('text', 'body')).to include(url)
     expect(requests.length).to eq(1)
   end
