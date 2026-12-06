@@ -32,7 +32,8 @@ describe Whatsapp::Providers::WhatsappCloudService do
               context: nil,
               to: '+123456789',
               text: { body: message.content },
-              type: 'text'
+              type: 'text',
+              messaging_account_id: '123456789'
             }.to_json
           )
           .to_return(status: 200, body: whatsapp_response.to_json, headers: response_headers)
@@ -49,7 +50,8 @@ describe Whatsapp::Providers::WhatsappCloudService do
               },
               to: '+123456789',
               text: { body: message_with_reply.content },
-              type: 'text'
+              type: 'text',
+              messaging_account_id: '123456789'
             }.to_json
           )
           .to_return(status: 200, body: whatsapp_response.to_json, headers: response_headers)
@@ -64,6 +66,7 @@ describe Whatsapp::Providers::WhatsappCloudService do
           .with(
             body: hash_including({
                                    messaging_product: 'whatsapp',
+                                   messaging_account_id: '123456789',
                                    to: '+123456789',
                                    type: 'image',
                                    image: WebMock::API.hash_including({ caption: message.content, link: anything })
@@ -83,6 +86,7 @@ describe Whatsapp::Providers::WhatsappCloudService do
           .with(
             body: hash_including({
                                    messaging_product: 'whatsapp',
+                                   messaging_account_id: '123456789',
                                    to: '+123456789',
                                    type: 'document',
                                    document: WebMock::API.hash_including({ filename: 'sample.pdf', caption: message.content, link: anything })
@@ -126,6 +130,22 @@ describe Whatsapp::Providers::WhatsappCloudService do
         result = service.send_message('+123456789', message)
         expect(result).to eq 'message_id'
       end
+
+      it 'omits messaging_account_id when the channel has no business_account_id' do
+        whatsapp_channel.update!(provider_config: whatsapp_channel.provider_config.except('business_account_id'))
+        stub_request(:post, 'https://graph.facebook.com/v13.0/123456789/messages')
+          .with(
+            body: {
+              messaging_product: 'whatsapp',
+              context: nil,
+              to: '+123456789',
+              text: { body: message.content },
+              type: 'text'
+            }.to_json
+          )
+          .to_return(status: 200, body: whatsapp_response.to_json, headers: response_headers)
+        expect(service.send_message('+123456789', message)).to eq 'message_id'
+      end
     end
   end
 
@@ -152,7 +172,7 @@ describe Whatsapp::Providers::WhatsappCloudService do
                 },
                 action: '{"buttons":[{"type":"reply","reply":{"id":"Burito","title":"Burito"}},{"type":"reply",' \
                         '"reply":{"id":"Pasta","title":"Pasta"}},{"type":"reply","reply":{"id":"Sushi","title":"Sushi"}}]}'
-              }, type: 'interactive'
+              }, type: 'interactive', messaging_account_id: '123456789'
             }.to_json
           ).to_return(status: 200, body: whatsapp_response.to_json, headers: response_headers)
         expect(service.send_message('+123456789', message)).to eq 'message_id'
@@ -179,7 +199,8 @@ describe Whatsapp::Providers::WhatsappCloudService do
                 },
                 action: expected_action
               },
-              type: 'interactive'
+              type: 'interactive',
+              messaging_account_id: '123456789'
             }.to_json
           ).to_return(status: 200, body: whatsapp_response.to_json, headers: response_headers)
         expect(service.send_message('+123456789', message)).to eq 'message_id'
@@ -210,7 +231,8 @@ describe Whatsapp::Providers::WhatsappCloudService do
             code: template_info[:lang_code]
           },
           components: template_info[:parameters] # Changed to use parameters directly (enhanced format)
-        }
+        },
+        messaging_account_id: '123456789'
       }
     end
 
