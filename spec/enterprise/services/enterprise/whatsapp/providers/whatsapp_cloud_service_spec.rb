@@ -13,13 +13,39 @@ describe Whatsapp::Providers::WhatsappCloudService do
   before { stub_request(:get, /message_templates/) }
 
   describe 'call action methods' do
-    it 'POSTs the action body with the SDP answer and returns true on success' do
+    # One phone number can serve several Messaging accounts; Meta refuses a call request that does not name the one it is for.
+    it 'POSTs the action body with the SDP answer and the Messaging account, and returns true on success' do
       stub_request(:post, calls_url)
         .with(body: { messaging_product: 'whatsapp', call_id: 'WACALL', action: 'pre_accept',
-                      session: { sdp: 'sdp_answer', sdp_type: 'answer' } }.to_json)
+                      session: { sdp: 'sdp_answer', sdp_type: 'answer' }, messaging_account_id: '123456789' })
         .to_return(status: 200, body: '{}', headers: headers)
 
       expect(service.pre_accept_call('WACALL', 'sdp_answer')).to be true
+    end
+
+    it 'names the Messaging account on accept, reject and terminate' do
+      stub_request(:post, calls_url)
+        .with(body: { messaging_product: 'whatsapp', call_id: 'WACALL', action: 'accept',
+                      session: { sdp: 'sdp_answer', sdp_type: 'answer' }, messaging_account_id: '123456789' })
+        .to_return(status: 200, body: '{}', headers: headers)
+      %w[reject terminate].each do |action|
+        stub_request(:post, calls_url)
+          .with(body: { messaging_product: 'whatsapp', call_id: 'WACALL', action: action, messaging_account_id: '123456789' })
+          .to_return(status: 200, body: '{}', headers: headers)
+      end
+
+      expect(service.accept_call('WACALL', 'sdp_answer')).to be true
+      expect(service.reject_call('WACALL')).to be true
+      expect(service.terminate_call('WACALL')).to be true
+    end
+
+    it 'omits the Messaging account when the channel has no business account id' do
+      whatsapp_channel.provider_config['business_account_id'] = ''
+      stub_request(:post, calls_url)
+        .with(body: { messaging_product: 'whatsapp', call_id: 'WACALL', action: 'reject' })
+        .to_return(status: 200, body: '{}', headers: headers)
+
+      expect(service.reject_call('WACALL')).to be true
     end
 
     it 'returns false when Meta responds with a non-success status' do
@@ -40,10 +66,10 @@ describe Whatsapp::Providers::WhatsappCloudService do
   end
 
   describe '#initiate_call' do
-    it 'returns the parsed body on success' do
+    it 'names the Messaging account and returns the parsed body on success' do
       stub_request(:post, calls_url)
         .with(body: { messaging_product: 'whatsapp', to: '15551234567', action: 'connect',
-                      session: { sdp: 'sdp_offer', sdp_type: 'offer' } }.to_json)
+                      session: { sdp: 'sdp_offer', sdp_type: 'offer' }, messaging_account_id: '123456789' })
         .to_return(status: 200, body: { messages: [{ id: 'wacall_1' }] }.to_json, headers: headers)
 
       expect(service.initiate_call('15551234567', 'sdp_offer')).to eq('messages' => [{ 'id' => 'wacall_1' }])
