@@ -1,21 +1,66 @@
 # frozen_string_literal: true
 
+# A staff note names one product (`/send-product <ref>`), one product as a website card (`/send-product link <ref>`) or a
+# catalog selection of 2 to 30 exact variants (`/send-product <ref1> <ref2> ...`). The share must be exactly what the note
+# asks for, in both directions: a single-product note never verifies a list, and a link note never verifies a catalog card.
 class Umi::Shopify::ProductSource
-  def self.verify!(source, facts)
+  MAX_ITEMS = 30
+  NUMERIC_REF = /\A[1-9]\d*\z/
+
+  def self.verify!(source, payload)
     raise ArgumentError, 'Staff command is unavailable' unless staff_source?(source)
 
-    command = source.content.to_s.match(%r{\A/send-product[ \t]+([^\s]+)[ \t]*\z})
+    mode, refs = parse_command(source.content.to_s)
+    if refs.one?
+      verify_single!(refs.sole, mode, payload)
+    else
+      verify_items!(refs, payload)
+    end
+    source.sender_id
+  end
+
+  def self.parse_command(content)
+    command = content.match(%r{\A/send-product((?:[ \t]+[^\s\u2028\u2029]+)+)[ \t]*\z})
     raise ArgumentError, 'Invalid product command' unless command
 
-    ref = command[1]
-    matches = if ref.match?(/\A[1-9]\d*\z/)
-                facts['variant_id'].to_s == ref
-              else
-                url_matches?(ref, facts)
-              end
-    raise ArgumentError, 'Product does not match command' unless matches
+    refs = command[1].split
+    mode = refs.shift if refs.first == 'link'
+    raise ArgumentError, 'Invalid product command' if mode && !refs.one?
+    raise ArgumentError, "A catalog selection holds at most #{MAX_ITEMS} products" if refs.length > MAX_ITEMS
 
-    source.sender_id
+    [mode, refs]
+  end
+
+  def self.verify_single!(ref, mode, payload)
+    raise ArgumentError, 'Product does not match command' if payload.key?('items') || payload['mode'].presence != mode
+    raise ArgumentError, 'Product does not match command' unless ref_matches?(ref, payload)
+  end
+
+  def self.verify_items!(refs, payload)
+    variant_ids = refs.map { |ref| ref_variant_id(ref) }
+    raise ArgumentError, 'Every product in a catalog selection needs an exact variant' if variant_ids.any?(&:nil?)
+    raise ArgumentError, 'A catalog selection cannot repeat a variant' unless variant_ids.uniq.length == variant_ids.length
+    raise ArgumentError, 'Products do not match command' unless items_match?(refs, payload)
+  end
+
+  def self.items_match?(refs, payload)
+    items = payload['items']
+    items.is_a?(Array) && items.length == refs.length && payload['mode'].blank? && payload['url'].blank? &&
+      refs.zip(items).all? { |ref, item| item.is_a?(Hash) && ref_matches?(ref, item) }
+  end
+
+  def self.ref_matches?(ref, facts)
+    ref.match?(NUMERIC_REF) ? facts['variant_id'].to_s == ref : url_matches?(ref, facts)
+  end
+
+  def self.ref_variant_id(ref)
+    return ref if ref.match?(NUMERIC_REF)
+
+    uri = URI.parse(ref)
+    query = URI.decode_www_form(uri.query.to_s)
+    query.to_h['variant'] if valid_url?(uri) && valid_query?(query)
+  rescue URI::InvalidURIError, ArgumentError
+    nil
   end
 
   # Any token caller can create an outgoing row with card attributes that point at a real staff note; only the row the
@@ -38,7 +83,7 @@ class Umi::Shopify::ProductSource
   def self.url_matches?(ref, facts)
     uri = URI.parse(ref)
     query = URI.decode_www_form(uri.query.to_s)
-    canonical = URI.parse(facts['canonical_url'] || facts.fetch('url'))
+    canonical = URI.parse(facts['canonical_url'] || facts['url'].to_s)
     valid_url?(uri) && valid_query?(query) &&
       uri.path.split('/').reject(&:empty?).last == canonical.path.split('/').last &&
       facts['variant_id'].to_s == query.to_h['variant'].to_s

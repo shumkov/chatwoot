@@ -7,6 +7,9 @@ module Umi::Shopify::CloudProductDelivery
     return 'Cloud product shares are not activated.' unless channel.provider == 'whatsapp_cloud'
     return 'Cloud product shares are not activated.' unless ENV['UMI_PRODUCT_SHARES_CLOUD_ENABLED'] == 'true'
     return 'The WhatsApp session window is closed.' unless conversation.can_reply?
+    if product_card['items'].present? && Umi::Shopify::WhatsappCatalogs.catalog_id_for(conversation.inbox_id).blank?
+      return 'WhatsApp catalog is not configured for this inbox.'
+    end
 
     nil
   end
