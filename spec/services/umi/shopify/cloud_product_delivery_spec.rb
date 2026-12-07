@@ -41,7 +41,7 @@ RSpec.describe Umi::Shopify::CloudProductDelivery do
 
   around do |example|
     with_modified_env UMI_COMMERCE_BRIDGE_USER_ID: nil, UMI_COMMERCE_ACCOUNT_ID: nil,
-                      UMI_COMMERCE_CLOUD_INBOX_ID: nil, UMI_PRODUCT_SHARES_CLOUD_ENABLED: nil do
+                      UMI_COMMERCE_CLOUD_INBOX_ID: nil, UMI_COMMERCE_CLOUD_INBOX_IDS: nil, UMI_PRODUCT_SHARES_CLOUD_ENABLED: nil do
       example.run
     end
   end
@@ -65,6 +65,31 @@ RSpec.describe Umi::Shopify::CloudProductDelivery do
     expect(message.reload.source_id).to eq('wamid.share')
     expect(message.content_attributes.dig('umi_product_delivery', 'state')).to eq('accepted')
     expect(provider).to have_received(:send_product_share).once
+  end
+
+  it 'sends from a Cloud inbox named in the inbox list even when the single inbox id points elsewhere' do
+    provider = channel.provider_service
+    allow(Whatsapp::Providers::WhatsappCloudService).to receive(:new).and_return(provider)
+    allow(provider).to receive(:send_product_share).and_return('message_id' => 'wamid.share')
+    other = channel.inbox.id + 1000
+    with_modified_env UMI_PRODUCT_SHARES_CLOUD_ENABLED: 'true', UMI_COMMERCE_CLOUD_INBOX_ID: other.to_s,
+                      UMI_COMMERCE_CLOUD_INBOX_IDS: "#{other},#{channel.inbox.id}" do
+      Whatsapp::SendOnWhatsappService.new(message: message).perform
+    end
+    expect(message.reload.source_id).to eq('wamid.share')
+    expect(provider).to have_received(:send_product_share).once
+  end
+
+  it 'holds a Cloud inbox the inbox list leaves out even when the single inbox id names it' do
+    provider = channel.provider_service
+    allow(Whatsapp::Providers::WhatsappCloudService).to receive(:new).and_return(provider)
+    allow(provider).to receive(:send_product_share)
+    with_modified_env UMI_PRODUCT_SHARES_CLOUD_ENABLED: 'true', UMI_COMMERCE_CLOUD_INBOX_IDS: (channel.inbox.id + 1000).to_s do
+      Whatsapp::SendOnWhatsappService.new(message: message).perform
+    end
+    expect(message.reload.content_attributes.dig('umi_product_delivery', 'state')).to eq('held')
+    expect(message.external_error).to eq('Product share service principal mismatch.')
+    expect(provider).not_to have_received(:send_product_share)
   end
 
   it 'holds when the WhatsApp session has expired' do

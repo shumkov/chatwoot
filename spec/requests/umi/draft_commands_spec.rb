@@ -41,7 +41,8 @@ RSpec.describe 'Staff draft and payment preparation', type: :request do
   end
 
   around do |example|
-    with_modified_env UMI_COMMERCE_BRIDGE_USER_ID: nil, UMI_COMMERCE_ACCOUNT_ID: nil, UMI_COMMERCE_META_INBOX_ID: nil do
+    with_modified_env UMI_COMMERCE_BRIDGE_USER_ID: nil, UMI_COMMERCE_ACCOUNT_ID: nil, UMI_COMMERCE_META_INBOX_ID: nil,
+                      UMI_COMMERCE_CLOUD_INBOX_ID: nil, UMI_COMMERCE_CLOUD_INBOX_IDS: nil do
       example.run
     end
   end
@@ -55,6 +56,19 @@ RSpec.describe 'Staff draft and payment preparation', type: :request do
     expect(Umi::ShopifyDraftLink.where(shopify_draft_id: '99').sole).to have_attributes(linked_by_id: staff.id, status: 'pending')
     expect(Umi::ShopifyOrderAttribution.count).to eq(0)
     expect(client).to have_received(:query).with(hash_including(query: a_string_starting_with('query'))).twice
+  end
+
+  it 'admits commands from a commerce inbox named only in the Cloud inbox list' do
+    other = inbox.id + 1000
+    with_modified_env UMI_COMMERCE_META_INBOX_ID: other.to_s, UMI_COMMERCE_CLOUD_INBOX_ID: other.to_s,
+                      UMI_COMMERCE_CLOUD_INBOX_IDS: "#{other},#{inbox.id}" do
+      get path, params: { source_message_id: source.id }, headers: headers
+      expect(response).to have_http_status(:ok)
+      with_modified_env UMI_COMMERCE_CLOUD_INBOX_IDS: other.to_s do
+        get path, params: { source_message_id: source.id }, headers: headers
+      end
+      expect(response).to have_http_status(:forbidden)
+    end
   end
 
   it 'refuses changed contact, basket, customer, marker, completed draft and preview-only sources' do

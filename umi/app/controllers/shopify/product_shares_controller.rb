@@ -36,7 +36,7 @@ class Umi::Shopify::ProductSharesController < Api::V1::Accounts::Conversations::
     return @conversation.inbox_id == ENV.fetch('UMI_COMMERCE_META_INBOX_ID', '2').to_i if channel.is_a?(Channel::FacebookPage)
 
     channel.is_a?(Channel::Whatsapp) && channel.provider == 'whatsapp_cloud' &&
-      @conversation.inbox_id == ENV.fetch('UMI_COMMERCE_CLOUD_INBOX_ID', '3').to_i
+      Umi::Shopify::CommerceCloudInboxes.include?(@conversation.inbox_id)
   end
 
   def existing_message

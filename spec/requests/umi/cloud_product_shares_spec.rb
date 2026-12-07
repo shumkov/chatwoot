@@ -29,7 +29,7 @@ RSpec.describe 'Cloud staff product shares', type: :request do
 
   around do |example|
     with_modified_env UMI_COMMERCE_BRIDGE_USER_ID: nil, UMI_COMMERCE_ACCOUNT_ID: nil,
-                      UMI_COMMERCE_CLOUD_INBOX_ID: nil do
+                      UMI_COMMERCE_CLOUD_INBOX_ID: nil, UMI_COMMERCE_CLOUD_INBOX_IDS: nil do
       example.run
     end
   end
@@ -58,6 +58,36 @@ RSpec.describe 'Cloud staff product shares', type: :request do
       post path, params: { source_message_id: source.id, facts: facts }, headers: headers, as: :json
     end
     expect(response).to have_http_status(:forbidden)
+    expect(conversation.messages.where(private: false, message_type: :outgoing)).to be_empty
+  end
+
+  # Several Cloud numbers can serve commerce at once, so the inbox list replaces the single inbox id when set.
+  it 'admits a Cloud inbox named in the inbox list even when the single inbox id points elsewhere' do
+    other = channel.inbox.id + 1000
+    with_modified_env UMI_COMMERCE_CLOUD_INBOX_ID: other.to_s, UMI_COMMERCE_CLOUD_INBOX_IDS: " #{other}, #{channel.inbox.id} " do
+      post path, params: { source_message_id: source.id, facts: facts }, headers: headers, as: :json
+    end
+    expect(response).to have_http_status(:ok)
+    expect(conversation.messages.where(private: false, message_type: :outgoing).count).to eq(1)
+  end
+
+  it 'refuses a Cloud inbox missing from the inbox list even when the single inbox id names it' do
+    with_modified_env UMI_COMMERCE_CLOUD_INBOX_IDS: (channel.inbox.id + 1000).to_s do
+      post path, params: { source_message_id: source.id, facts: facts }, headers: headers, as: :json
+    end
+    expect(response).to have_http_status(:forbidden)
+    expect(conversation.messages.where(private: false, message_type: :outgoing)).to be_empty
+  end
+
+  it 'admits no Cloud inbox when the inbox list is malformed, rather than falling back to the single inbox id' do
+    id = channel.inbox.id
+    ['', ' ', ',', "#{id},", ",#{id}", "#{id},,#{id}", "#{id},abc", "#{id};#{id}", '0', "-#{id}", "0#{id}", "#{id}.0",
+     "#{id} #{id}", "#{id}abc"].each do |list|
+      with_modified_env UMI_COMMERCE_CLOUD_INBOX_IDS: list do
+        post path, params: { source_message_id: source.id, facts: facts }, headers: headers, as: :json
+      end
+      expect(response).to have_http_status(:forbidden), "expected #{list.inspect} to be refused"
+    end
     expect(conversation.messages.where(private: false, message_type: :outgoing)).to be_empty
   end
 end

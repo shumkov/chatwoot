@@ -47,7 +47,7 @@ class Umi::Shopify::DraftCommandsController < Api::V1::Accounts::Conversations::
 
   # rubocop:disable Metrics/AbcSize
   def bridge_context
-    allowed = [ENV.fetch('UMI_COMMERCE_META_INBOX_ID', '2').to_i, ENV.fetch('UMI_COMMERCE_CLOUD_INBOX_ID', '3').to_i]
+    allowed = [ENV.fetch('UMI_COMMERCE_META_INBOX_ID', '2').to_i, *Umi::Shopify::CommerceCloudInboxes.ids]
     return head :forbidden unless Current.user.is_a?(User) && Current.user.id.to_s == ENV['UMI_COMMERCE_BRIDGE_USER_ID'] &&
                                   Current.account.id == ENV.fetch('UMI_COMMERCE_ACCOUNT_ID', '1').to_i && allowed.include?(@conversation.inbox_id)
 
