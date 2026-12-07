@@ -67,7 +67,7 @@ module Enterprise::Whatsapp::Providers::WhatsappCloudService
   def call_action_body(call_id, action, sdp_answer = nil)
     body = { messaging_product: 'whatsapp', call_id: call_id, action: action }
     body[:session] = { sdp: sdp_answer, sdp_type: 'answer' } if sdp_answer
-    body
+    with_messaging_account_id(body)
   end
 
   def call_api(action_name, body)
@@ -91,10 +91,10 @@ module Enterprise::Whatsapp::Providers::WhatsappCloudService
   end
 
   def initiate_call_body(to_phone_number, sdp_offer)
-    {
+    with_messaging_account_id(
       messaging_product: 'whatsapp', to: to_phone_number, action: 'connect',
       session: { sdp: sdp_offer, sdp_type: 'offer' }
-    }.to_json
+    ).to_json
   end
 
   def process_initiate_call_response(response)
