@@ -14,7 +14,7 @@ module Umi::Shopify::CloudProductDelivery
   def product_service_principal?
     message.sender.is_a?(User) && message.sender_id.to_s == ENV['UMI_COMMERCE_BRIDGE_USER_ID'] &&
       conversation.account_id == ENV.fetch('UMI_COMMERCE_ACCOUNT_ID', '1').to_i &&
-      conversation.inbox_id == ENV.fetch('UMI_COMMERCE_CLOUD_INBOX_ID', '3').to_i
+      Umi::Shopify::CommerceCloudInboxes.include?(conversation.inbox_id)
   end
 
   def product_provider_call
