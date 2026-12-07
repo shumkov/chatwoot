@@ -90,4 +90,75 @@ RSpec.describe 'Cloud staff product shares', type: :request do
     end
     expect(conversation.messages.where(private: false, message_type: :outgoing)).to be_empty
   end
+
+  it 'queues a website card for a link note and refuses the other form for each note' do
+    post path, params: { source_message_id: source.id, facts: facts, mode: 'link' }, headers: headers, as: :json
+    expect(response).to have_http_status(:unprocessable_entity)
+    source.update!(content: '/send-product link 123')
+    post path, params: { source_message_id: source.id, facts: facts }, headers: headers, as: :json
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(conversation.messages.where(private: false, message_type: :outgoing)).to be_empty
+    post path, params: { source_message_id: source.id, facts: facts, mode: 'link' }, headers: headers, as: :json
+    expect(response).to have_http_status(:ok)
+    row = conversation.messages.where(private: false, message_type: :outgoing).sole
+    expect(row.content_attributes['umi_product_card']).to include('mode' => 'link')
+    expect(row.content).to start_with("Top\nBlack / S\nhttps://umi.store/")
+  end
+
+  it 'refuses an unknown mode, both facts and items, or neither' do
+    items = [facts, facts.merge(variant_id: '456')]
+    [{ facts: facts, mode: 'catalog' }, { facts: facts, mode: '' }, { facts: facts, items: items }, {},
+     { items: items, mode: 'link' }].each do |body|
+      post path, params: body.merge(source_message_id: source.id), headers: headers, as: :json
+      expect(response).to have_http_status(:unprocessable_entity), body.inspect
+    end
+    expect(conversation.messages.where(private: false, message_type: :outgoing)).to be_empty
+  end
+
+  context 'with a catalog selection note' do
+    let(:items) do
+      [facts, { product_id: 'gid://shopify/Product/11', title: 'Dress', variant_id: '456', variant_title: 'Default Title',
+                canonical_url: 'https://umi.store/products/dress?variant=456', snapshot_at: Time.current.iso8601 }]
+    end
+    let(:signed_in) do
+      post new_user_session_url, params: { email: bridge.email, password: 'Password1!' }, as: :json
+      response.headers.slice('access-token', 'client', 'uid')
+    end
+
+    before { source.update!(content: '/send-product 123 https://umi.store/products/dress?variant=456') }
+
+    it 'queues one selection row that keeps each canonical URL and carries no attributed link' do
+      2.times { post path, params: { source_message_id: source.id, items: items }, headers: headers, as: :json }
+      expect(response).to have_http_status(:ok)
+      row = conversation.messages.where(private: false, message_type: :outgoing).sole
+      card = row.content_attributes.fetch('umi_product_card')
+      expect(card).to include('requested_by' => staff.id, 'source_id' => source.id)
+      expect(card).not_to have_key('url')
+      expect(card['items'].pluck('variant_id', 'canonical_url')).to eq([%w[123 https://umi.store/products/top?variant=123],
+                                                                        %w[456 https://umi.store/products/dress?variant=456]])
+      expect(row.content).to eq("Catalog selection (2 items):\n• Top — Black / S\n• Dress")
+    end
+
+    it 'refuses items that differ from the note' do
+      [items.reverse, items.first(1), [items.first, items.last.merge(variant_id: '789')], items + [facts.merge(variant_id: '789')]].each do |body|
+        post path, params: { source_message_id: source.id, items: body }, headers: headers, as: :json
+        expect(response).to have_http_status(:unprocessable_entity), body.inspect
+      end
+      post path, params: { source_message_id: source.id, facts: facts }, headers: headers, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(conversation.messages.where(private: false, message_type: :outgoing)).to be_empty
+    end
+
+    it 'retries a rejected selection from a signed-in session with the same items' do
+      post path, params: { source_message_id: source.id, items: items }, headers: headers, as: :json
+      row = conversation.messages.find(response.parsed_body.fetch('message_id'))
+      card = row.content_attributes.fetch('umi_product_card')
+      row.update!(status: :failed, content_attributes: row.content_attributes.merge('umi_product_delivery' => { 'state' => 'rejected' }))
+      post "/api/v1/accounts/#{account.id}/conversations/#{conversation.display_id}/messages/#{row.id}/retry", headers: signed_in
+      expect(response).to have_http_status(:accepted)
+      expect(row.reload.content_attributes['umi_product_card']).to eq(card)
+      expect(row.content_attributes).not_to have_key('umi_product_delivery')
+      expect(SendReplyJob).to have_received(:perform_later).with(row.id).at_least(:once)
+    end
+  end
 end

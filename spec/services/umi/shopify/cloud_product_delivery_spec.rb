@@ -104,22 +104,24 @@ RSpec.describe Umi::Shopify::CloudProductDelivery do
     expect(provider).not_to have_received(:send_product_share)
   end
 
-  it 'uses one Cloud image request with the attributed URL in its caption' do
+  it 'uses one cta_url card with the product image and the attributed link behind its button when no catalog is configured' do
     service = channel.provider_service
     requests = []
     allow(HTTParty).to receive(:post) do |_url, options|
       requests << JSON.parse(options.fetch(:body))
       instance_double(HTTParty::Response, success?: true, parsed_response: { 'messages' => [{ 'id' => 'wamid.share' }] })
     end
-    expect(service.send_product_share('66123456789', message)).to eq('message_id' => 'wamid.share')
-    expect(requests.last['type']).to eq('image')
+    expect(service.send_product_share('66123456789', message)).to eq('message_id' => 'wamid.share', 'format' => 'cta_url')
+    expect(requests.last['type']).to eq('interactive')
     expect(requests.last['messaging_account_id']).to eq(channel.provider_config['business_account_id'])
-    expect(requests.last.fetch('image')).to include('link' => card['image_url'])
-    expect(requests.last.dig('image', 'caption')).to include(url)
+    interactive = requests.last.fetch('interactive')
+    expect(interactive).to include('type' => 'cta_url', 'header' => { 'type' => 'image', 'image' => { 'link' => card['image_url'] } })
+    expect(interactive.dig('action', 'parameters')).to eq('display_text' => 'View product', 'url' => url)
+    expect(interactive.dig('body', 'text')).not_to include('umi_cw')
     expect(requests.length).to eq(1)
   end
 
-  it 'uses one text request with the attributed URL when the image is unavailable' do
+  it 'uses one cta_url card without an image header when the image is unavailable' do
     message.update!(content_attributes: { 'umi_product_card' => card.except('image_url') })
     service = channel.provider_service
     requests = []
@@ -127,10 +129,12 @@ RSpec.describe Umi::Shopify::CloudProductDelivery do
       requests << JSON.parse(options.fetch(:body))
       instance_double(HTTParty::Response, success?: true, parsed_response: { 'messages' => [{ 'id' => 'wamid.share' }] })
     end
-    expect(service.send_product_share('66123456789', message)).to eq('message_id' => 'wamid.share')
-    expect(requests.last['type']).to eq('text')
+    expect(service.send_product_share('66123456789', message)).to eq('message_id' => 'wamid.share', 'format' => 'cta_url')
+    expect(requests.last['type']).to eq('interactive')
     expect(requests.last['messaging_account_id']).to eq(channel.provider_config['business_account_id'])
-    expect(requests.last.dig('text', 'body')).to include(url)
+    expect(requests.last.fetch('interactive')).to include('type' => 'cta_url')
+    expect(requests.last.fetch('interactive')).not_to have_key('header')
+    expect(requests.last.dig('interactive', 'action', 'parameters', 'url')).to eq(url)
     expect(requests.length).to eq(1)
   end
 
@@ -159,5 +163,107 @@ RSpec.describe Umi::Shopify::CloudProductDelivery do
     expect(HTTParty).to have_received(:post).once
     expect(message.reload.content_attributes.dig('umi_product_delivery', 'state')).to eq('ambiguous')
     expect(message.status).to eq('failed')
+  end
+
+  it 'records which card was sent and the catalog fallback code, without the raw Meta error, on the row' do
+    responses = [
+      instance_double(HTTParty::Response, success?: false, code: 400, parsed_response: { 'error' => {
+                        'code' => 131_009, 'message' => '(#131009) Parameter value is not valid',
+                        'error_data' => { 'details' => 'Product not found in catalog' }
+                      } }),
+      instance_double(HTTParty::Response, success?: true, code: 200, parsed_response: { 'messages' => [{ 'id' => 'wamid.share' }] })
+    ]
+    allow(HTTParty).to receive(:post) { responses.shift }
+    with_modified_env UMI_PRODUCT_SHARES_CLOUD_ENABLED: 'true', UMI_WHATSAPP_CATALOG_IDS: "#{channel.inbox.id}:987654321" do
+      Whatsapp::SendOnWhatsappService.new(message: message).perform
+    end
+    expect(message.reload.source_id).to eq('wamid.share')
+    expect(message.content_attributes['umi_product_delivery']).to eq('state' => 'accepted', 'format' => 'cta_url_fallback',
+                                                                     'fallback_code' => 131_009)
+  end
+
+  it 'shows staff the actionable Meta detail when a card is rejected' do
+    allow(HTTParty).to receive(:post).and_return(
+      instance_double(HTTParty::Response, success?: false, code: 400, parsed_response: { 'error' => {
+                        'code' => 131_026, 'message' => 'Message undeliverable', 'error_data' => { 'details' => 'Receiver is incapable' }
+                      } })
+    )
+    with_modified_env UMI_PRODUCT_SHARES_CLOUD_ENABLED: 'true' do
+      Whatsapp::SendOnWhatsappService.new(message: message).perform
+    end
+    expect(message.reload.status).to eq('failed')
+    expect(message.external_error).to eq('Message undeliverable — Receiver is incapable')
+    expect(message.content_attributes['umi_product_delivery']).to eq('state' => 'rejected', 'format' => 'cta_url')
+  end
+
+  context 'with a catalog selection' do
+    let(:selection_source) do
+      Umi::SignedInNoteProvenance.signed_in_sender(staff.id) do
+        create(:message, account: account, inbox: channel.inbox, conversation: conversation, sender: staff, private: true,
+                         message_type: :outgoing, content: '/send-product 123 https://umi.store/products/dress?variant=456')
+      end
+    end
+    let(:items) do
+      [{ 'title' => 'Top', 'variant_id' => '123', 'variant_title' => 'Black / S', 'canonical_url' => 'https://umi.store/products/top?variant=123' },
+       { 'title' => 'Dress', 'variant_id' => '456', 'canonical_url' => 'https://umi.store/products/dress?variant=456' }]
+    end
+    let(:selection) do
+      row = create(:message, account: account, inbox: channel.inbox, conversation: conversation, sender: bridge, message_type: :outgoing,
+                             content: 'Catalog selection (2 items)', content_attributes: { 'umi_product_card' => {
+                               'version' => 1, 'items' => items, 'source_id' => selection_source.id, 'requested_by' => staff.id
+                             } })
+      selection_source.update!(content_attributes: selection_source.content_attributes.merge('umi_product_share_message_id' => row.id))
+      row
+    end
+
+    it 'holds it with no provider call when the inbox has no catalog' do
+      allow(HTTParty).to receive(:post)
+      with_modified_env UMI_PRODUCT_SHARES_CLOUD_ENABLED: 'true' do
+        Whatsapp::SendOnWhatsappService.new(message: selection).perform
+      end
+      expect(selection.reload.content_attributes.dig('umi_product_delivery', 'state')).to eq('held')
+      expect(selection.external_error).to eq('WhatsApp catalog is not configured for this inbox.')
+      expect(HTTParty).not_to have_received(:post)
+    end
+
+    it 'sends one product list without an attributed link and records its format' do
+      requests = []
+      allow(HTTParty).to receive(:post) do |_url, options|
+        requests << JSON.parse(options.fetch(:body))
+        instance_double(HTTParty::Response, success?: true, code: 200, parsed_response: { 'messages' => [{ 'id' => 'wamid.list' }] })
+      end
+      with_modified_env UMI_PRODUCT_SHARES_CLOUD_ENABLED: 'true', UMI_WHATSAPP_CATALOG_IDS: "#{channel.inbox.id}:987654321" do
+        2.times { Whatsapp::SendOnWhatsappService.new(message: selection).perform }
+      end
+      expect(requests.length).to eq(1)
+      expect(requests.last.dig('interactive', 'type')).to eq('product_list')
+      expect(selection.reload.source_id).to eq('wamid.list')
+      expect(selection.content_attributes['umi_product_delivery']).to eq('state' => 'accepted', 'format' => 'product_list')
+    end
+
+    it 'holds a list whose items no longer match the staff note' do
+      allow(HTTParty).to receive(:post)
+      card = selection.content_attributes['umi_product_card']
+      selection.update!(content_attributes: { 'umi_product_card' => card.merge('items' => items.reverse) })
+      with_modified_env UMI_PRODUCT_SHARES_CLOUD_ENABLED: 'true', UMI_WHATSAPP_CATALOG_IDS: "#{channel.inbox.id}:987654321" do
+        Whatsapp::SendOnWhatsappService.new(message: selection).perform
+      end
+      expect(selection.reload.external_error).to eq('Products do not match command')
+      expect(HTTParty).not_to have_received(:post)
+    end
+
+    # Only a true catalog selection goes without an attributed link; anything else still needs a valid umi_cw link.
+    it 'holds a card that carries a link or a single item instead of skipping attribution' do
+      allow(HTTParty).to receive(:post)
+      card = selection.content_attributes['umi_product_card']
+      [card.merge('url' => 'https://umi.store/products/top'), card.merge('items' => items.first(1))].each do |changed|
+        selection.update!(content_attributes: { 'umi_product_card' => changed })
+        with_modified_env UMI_PRODUCT_SHARES_CLOUD_ENABLED: 'true', UMI_WHATSAPP_CATALOG_IDS: "#{channel.inbox.id}:987654321" do
+          Whatsapp::SendOnWhatsappService.new(message: selection).perform
+        end
+        expect(selection.reload.external_error).to eq('Product attribution is unavailable.')
+      end
+      expect(HTTParty).not_to have_received(:post)
+    end
   end
 end

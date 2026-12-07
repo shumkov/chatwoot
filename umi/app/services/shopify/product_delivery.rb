@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-module Umi::Shopify::ProductDelivery
+module Umi::Shopify::ProductDelivery # rubocop:disable Metrics/ModuleLength
   private
 
   def perform_reply
@@ -32,15 +32,24 @@ module Umi::Shopify::ProductDelivery
     product_state('ambiguous', "#{e.class}: provider outcome unknown; reconcile before retry.")
   end
 
+  # Only the compact delivery format reaches content_attributes; the provider's error text goes to the failed status.
   def record_product_response(response)
+    meta = response.is_a?(Hash) ? response.slice('format', 'fallback_code') : {}
     if response['message_id'].present? && response['error'].blank?
       message.update!(source_id: response['message_id'])
-      product_state('accepted')
+      product_state('accepted', nil, meta)
     elsif response['error'].present?
-      product_state('rejected', response['error']['message'].to_s)
+      product_state('rejected', product_error_text(response['error']), meta)
     else
-      product_state('ambiguous', 'Provider returned no message ID; reconcile before retry.')
+      product_state('ambiguous', 'Provider returned no message ID; reconcile before retry.', meta)
     end
+  end
+
+  # Meta puts the actionable reason (for example which catalog item is missing) in error_data.details.
+  def product_error_text(error)
+    return error.to_s unless error.is_a?(Hash)
+
+    [error['message'], error.dig('error_data', 'details')].compact_blank.uniq.join(' — ')
   end
 
   def product_hold_reason
@@ -49,8 +58,8 @@ module Umi::Shopify::ProductDelivery
     policy_hold = product_policy_hold
     return policy_hold if policy_hold
 
-    card = message.content_attributes.fetch('umi_product_card')
-    return 'Product attribution is unavailable.' unless product_attribution_valid?(card)
+    card = product_card
+    return 'Product attribution is unavailable.' unless catalog_selection?(card) || product_attribution_valid?(card)
 
     source = conversation.messages.find(card.fetch('source_id'))
     requester = Umi::Shopify::ProductSource.verify!(source, card)
@@ -62,7 +71,18 @@ module Umi::Shopify::ProductDelivery
     e.message
   end
 
+  def product_card
+    message.content_attributes.fetch('umi_product_card')
+  end
+
+  # A catalog selection carries no attributed link: WhatsApp adds its items to a cart instead of opening a page.
+  def catalog_selection?(card)
+    card['items'].is_a?(Array) && card['items'].length.between?(2, Umi::Shopify::ProductSource::MAX_ITEMS) && card['url'].blank?
+  end
+
   def product_policy_hold
+    return 'Multi-product catalog lists are only supported on WhatsApp Cloud.' if product_card['items'].present?
+
     flag = conversation.additional_attributes['type'] == 'instagram_direct_message' ? 'INSTAGRAM' : 'FACEBOOK'
     return 'Product cards are not activated for this channel.' unless ENV["UMI_PRODUCT_CARDS_#{flag}_ENABLED"] == 'true'
 
@@ -79,7 +99,7 @@ module Umi::Shopify::ProductDelivery
   end
 
   def product_attribution_valid?(card)
-    query = URI.decode_www_form(URI.parse(card.fetch('url')).query.to_s)
+    query = URI.decode_www_form(URI.parse(card['url'].to_s).query.to_s)
     tokens = query.find_all { |pair| pair.first == 'umi_cw' }
     return false unless tokens.one?
 
@@ -120,8 +140,8 @@ module Umi::Shopify::ProductDelivery
     ).parsed_response
   end
 
-  def product_state(state, error = nil)
-    message.update!(content_attributes: message.content_attributes.merge('umi_product_delivery' => { 'state' => state }))
+  def product_state(state, error = nil, meta = {})
+    message.update!(content_attributes: message.content_attributes.merge('umi_product_delivery' => { 'state' => state }.merge(meta)))
     Messages::StatusUpdateService.new(message, 'failed', error).perform if error
   end
 end

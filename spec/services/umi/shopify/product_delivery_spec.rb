@@ -230,4 +230,19 @@ RSpec.describe Umi::Shopify::ProductDelivery do
     expect(forged.reload.content_attributes.dig('umi_product_delivery', 'state')).to eq('held')
     expect(forged.external_error).to eq('Product card is not the share its staff note created.')
   end
+
+  it 'holds a catalog selection on Messenger and Instagram, which have no product lists' do
+    items = [{ 'title' => 'Top', 'variant_id' => '123', 'canonical_url' => 'https://umi.store/products/top' },
+             { 'title' => 'Dress', 'variant_id' => '456', 'canonical_url' => 'https://umi.store/products/dress' }]
+    row = create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, message_type: :outgoing,
+                           content: 'Catalog selection (2 items)', content_attributes: { 'umi_product_card' => {
+                             'version' => 1, 'items' => items, 'source_id' => source.id, 'requested_by' => staff.id
+                           } })
+    with_modified_env UMI_PRODUCT_CARDS_FACEBOOK_ENABLED: 'true' do
+      SendReplyJob.perform_now(row.id)
+    end
+    expect(Facebook::Messenger::Bot).not_to have_received(:deliver)
+    expect(row.reload.content_attributes['umi_product_delivery']).to eq('state' => 'held')
+    expect(row.external_error).to eq('Multi-product catalog lists are only supported on WhatsApp Cloud.')
+  end
 end
