@@ -58,6 +58,25 @@ RSpec.describe 'Staff draft and payment preparation', type: :request do
     expect(client).to have_received(:query).with(hash_including(query: a_string_starting_with('query'))).twice
   end
 
+  # Author intervals only widen which earlier notes count as bridge drafts; draft links come from the live bridge user alone.
+  it 'answers only the live bridge user while the author intervals name an earlier one' do
+    earlier = create(:user, account: account, role: :administrator)
+    fence = 1.hour.ago.utc.iso8601
+    with_modified_env UMI_COMMERCE_BRIDGE_AUTHOR_INTERVALS: "#{earlier.id}@..#{fence},#{bridge.id}@#{fence}../linked" do
+      get path, params: { source_message_id: source.id }, headers: earlier.create_new_auth_token
+      expect(response).to have_http_status(:forbidden)
+      post path, params: payload, headers: earlier.create_new_auth_token, as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(Umi::ShopifyDraftLink.count).to eq(0)
+      get path, params: { source_message_id: source.id }, headers: headers
+      expect(response.parsed_body).to include('status' => 'ready')
+      post path, params: payload, headers: headers, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include('status' => 'linked', 'draft_order_id' => draft['id'])
+      expect(Umi::ShopifyDraftLink.where(shopify_draft_id: '99').sole).to have_attributes(linked_by_id: staff.id)
+    end
+  end
+
   it 'admits commands from a commerce inbox named only in the Cloud inbox list' do
     other = inbox.id + 1000
     with_modified_env UMI_COMMERCE_META_INBOX_ID: other.to_s, UMI_COMMERCE_CLOUD_INBOX_ID: other.to_s,

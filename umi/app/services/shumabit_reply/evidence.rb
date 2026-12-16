@@ -33,9 +33,9 @@ class Umi::ShumabitReply::Evidence
   Note = Struct.new(:message, :marker)
 
   class << self
-    def read(conversation, bridge_user_id:)
+    def read(conversation, bridge_user_id:, author_intervals:)
       messages = Message.where(conversation_id: conversation.id).reorder(nil).select(*FIELDS).to_a
-      new(messages, account_id: conversation.account_id, bridge_user_id: bridge_user_id)
+      new(messages, account_id: conversation.account_id, bridge_user_id: bridge_user_id, author_intervals: author_intervals)
     end
 
     def seen_digest(ids)
@@ -62,15 +62,25 @@ class Umi::ShumabitReply::Evidence
       nil
     end
 
-    def marker(message, account_id, bridge_user_id) # rubocop:disable Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
+    def marker(message, account_id, bridge_user_id, author_intervals) # rubocop:disable Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
       attributes = message.content_attributes
       marker = attributes['shumabit_draft']
-      return unless message.private? && message.outgoing? && message.sender_type == 'User' && bridge_user_id &&
-                    message.sender_id == bridge_user_id && attributes['deleted'] != true &&
+      return unless message.private? && message.outgoing? && message.sender_type == 'User' &&
+                    bridge_author?(message, bridge_user_id, author_intervals) && attributes['deleted'] != true &&
                     attributes['shumabit_bridge'] == true && marker.is_a?(Hash)
 
       marker = marker.to_hash
       marker if valid_marker?(marker, account_id)
+    end
+
+    # Without author intervals only the live bridge user writes bridge notes. With them, a note counts only when its
+    # sender was the bridge in the note's whole second, so no user is trusted for time it spent as a person.
+    def bridge_author?(message, bridge_user_id, author_intervals)
+      return false unless bridge_user_id
+      return message.sender_id == bridge_user_id if author_intervals.nil?
+
+      at = message.created_at.to_i
+      author_intervals.any? { |interval| interval.cover?(message.sender_id, at) }
     end
 
     private
@@ -120,11 +130,12 @@ class Umi::ShumabitReply::Evidence
     end
   end
 
-  def initialize(messages, account_id:, bridge_user_id:)
+  def initialize(messages, account_id:, bridge_user_id:, author_intervals:)
     @messages = messages
     @by_id = messages.index_by(&:id)
     @account_id = account_id
     @bridge_user_id = bridge_user_id
+    @author_intervals = author_intervals
   end
 
   def message(id)
@@ -145,7 +156,7 @@ class Umi::ShumabitReply::Evidence
   def trusted_notes
     @trusted_notes ||= begin
       notes = @messages.filter_map do |message|
-        marker = self.class.marker(message, @account_id, @bridge_user_id)
+        marker = self.class.marker(message, @account_id, @bridge_user_id, @author_intervals)
         Note.new(message, marker) if marker
       end
       notes.sort_by { |note| [note.message.created_at.to_i, note.message.id] }

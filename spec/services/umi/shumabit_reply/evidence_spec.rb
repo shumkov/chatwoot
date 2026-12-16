@@ -68,8 +68,8 @@ RSpec.describe 'Umi::ShumabitReply::Evidence' do
       note = create(:message, conversation: conversation, message_type: :outgoing, private: true, sender: bridge, content: 'note',
                               created_at: Time.zone.at(cutoff + 20),
                               content_attributes: { 'shumabit_bridge' => true, 'shumabit_draft' => marker })
-      expect(evidence_class.read(conversation, bridge_user_id: bridge.id).trusted_notes.map(&:message)).to eq([note])
-      expect(evidence_class.read(conversation, bridge_user_id: bridge.id + 1).trusted_notes).to be_empty
+      expect(evidence_class.read(conversation, bridge_user_id: bridge.id, author_intervals: nil).trusted_notes.map(&:message)).to eq([note])
+      expect(evidence_class.read(conversation, bridge_user_id: bridge.id + 1, author_intervals: nil).trusted_notes).to be_empty
     end
 
     it 'rejects every malformed marker the bridge rejects' do
@@ -91,7 +91,7 @@ RSpec.describe 'Umi::ShumabitReply::Evidence' do
         create(:message, { conversation: conversation, message_type: :outgoing, private: true, sender: bridge, content: 'other',
                            content_attributes: { 'shumabit_bridge' => true, 'shumabit_draft' => marker } }.merge(change))
       end
-      expect(evidence_class.read(conversation, bridge_user_id: bridge.id).trusted_notes).to be_empty
+      expect(evidence_class.read(conversation, bridge_user_id: bridge.id, author_intervals: nil).trusted_notes).to be_empty
     end
   end
 
@@ -103,7 +103,7 @@ RSpec.describe 'Umi::ShumabitReply::Evidence' do
                        content_attributes: { 'deleted' => true })
       create(:message, conversation: conversation, message_type: :incoming, private: true, sender: contact, created_at: Time.zone.at(cutoff + 3))
       create(:message, conversation: conversation, message_type: :outgoing, sender: bridge, created_at: Time.zone.at(cutoff + 4))
-      ids = evidence_class.read(conversation, bridge_user_id: bridge.id).eligible_ids(cutoff)
+      ids = evidence_class.read(conversation, bridge_user_id: bridge.id, author_intervals: nil).eligible_ids(cutoff)
       expect(ids).to eq([after.id])
       expect(ids).not_to include(at_cutoff.id)
     end
@@ -115,7 +115,68 @@ RSpec.describe 'Umi::ShumabitReply::Evidence' do
       create(:message, conversation: conversation, message_type: :outgoing, private: true, sender: bridge, created_at: Time.zone.at(cutoff + 40))
       create(:message, conversation: conversation, message_type: :outgoing, sender: bridge, status: :failed, created_at: Time.zone.at(cutoff + 40))
       question
-      expect(evidence_class.read(conversation, bridge_user_id: bridge.id).tail).to eq(reply)
+      expect(evidence_class.read(conversation, bridge_user_id: bridge.id, author_intervals: nil).tail).to eq(reply)
+    end
+  end
+
+  # A note is a bridge marker only when its author was the bridge in the note's whole second, so no user is trusted for
+  # the time it wrote as a person, before or after any change of bridge user. These are the bridge's own cases.
+  describe 'bridge author intervals' do
+    let(:old_bridge) { create(:user, account: account) }
+    let(:other) { create(:user, account: account) }
+    let(:iso) { ->(at) { Time.zone.at(at).utc.iso8601 } }
+    # Creates one marker note per [sender, time] case and answers, for each, whether the marker check and the
+    # conversation read trust it.
+    let(:trust) do
+      lambda do |bridge_user, value, cases|
+        intervals = with_modified_env(UMI_COMMERCE_BRIDGE_USER_ID: bridge_user.id.to_s, UMI_COMMERCE_BRIDGE_AUTHOR_INTERVALS: value) do
+          Umi::ShumabitReply::Configuration.new(nil, present: false).bridge_author_intervals
+        end
+        notes = cases.map do |sender, at|
+          create(:message, conversation: conversation, message_type: :outgoing, private: true, sender: sender, content: 'note',
+                           created_at: Time.zone.at(at), content_attributes: { 'shumabit_bridge' => true, 'shumabit_draft' => marker })
+        end
+        read = evidence_class.read(conversation, bridge_user_id: bridge_user.id, author_intervals: intervals).trusted_notes.map(&:message)
+        notes.map { |note| [evidence_class.marker(note, account.id, bridge_user.id, intervals).present?, read.include?(note)] }
+      end
+    end
+
+    it 'trusts the earlier author before the cutover second and the new one from it, never anyone else' do
+      fence = cutoff + 50
+      cases = { [old_bridge, fence - 0.4] => true, [old_bridge, fence + 0.2] => false, [old_bridge, fence + 30] => false,
+                [bridge, fence + 0.2] => true, [bridge, fence - 0.4] => false, [other, fence - 0.4] => false, [other, fence + 0.2] => false }
+      value = "#{old_bridge.id}@..#{iso.call(fence)},#{bridge.id}@#{iso.call(fence)}../linked"
+      expect(trust.call(bridge, value, cases.keys)).to eq(cases.values.map { |trusted| [trusted, trusted] })
+    end
+
+    it 'keeps every earlier interval after a rollback and after a second cutover' do
+      fence = cutoff + 50
+      rollback = cutoff + 90
+      second = cutoff + 130
+      history = "#{old_bridge.id}@..#{iso.call(fence)},#{bridge.id}@#{iso.call(fence)}..#{iso.call(rollback)}/linked"
+      cases = { [old_bridge, fence - 0.4] => true, [old_bridge, rollback + 0.2] => true, [old_bridge, fence + 0.2] => false,
+                [old_bridge, rollback - 0.4] => false, [bridge, fence + 0.2] => true, [bridge, rollback - 0.4] => true,
+                [bridge, rollback + 0.2] => false, [other, rollback + 0.2] => false }
+      expect(trust.call(old_bridge, "#{history},#{old_bridge.id}@#{iso.call(rollback)}..", cases.keys))
+        .to eq(cases.values.map { |trusted| [trusted, trusted] })
+      Message.where(private: true).destroy_all
+      cases = { [old_bridge, fence - 0.4] => true, [bridge, fence + 0.2] => true, [old_bridge, rollback + 0.2] => true,
+                [bridge, rollback + 0.2] => false, [bridge, second + 0.2] => true, [old_bridge, second + 0.2] => false }
+      value = "#{history},#{old_bridge.id}@#{iso.call(rollback)}..#{iso.call(second)},#{bridge.id}@#{iso.call(second)}../linked"
+      expect(trust.call(bridge, value, cases.keys)).to eq(cases.values.map { |trusted| [trusted, trusted] })
+    end
+
+    it 'trusts only the live bridge user, at any time, without the setting' do
+      fence = cutoff + 50
+      expect(trust.call(bridge, nil, [[old_bridge, fence - 0.4], [bridge, fence - 0.4], [bridge, fence + 0.2]]))
+        .to eq([[false, false], [true, true], [true, true]])
+    end
+
+    it 'trusts no note at all when the setting is malformed' do
+      allow(Rails.logger).to receive(:warn)
+      fence = cutoff + 50
+      value = "#{old_bridge.id}@..#{iso.call(fence)},#{other.id}@#{iso.call(fence)}.."
+      expect(trust.call(bridge, value, [[old_bridge, fence - 0.4], [bridge, fence + 0.2], [other, fence + 0.2]])).to all(eq([false, false]))
     end
   end
 end
