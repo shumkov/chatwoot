@@ -308,11 +308,17 @@ class Umi::Funnel::OperatorQueue
   end
 
   # The bridge posts its unsent draft-path notes (reply drafts, staff-review and assist outcomes) as private notes from
-  # the User account staff also use. They are suggestions, not staff evidence or promises; the bridge flag plus the
-  # object draft marker is what separates them from that user's real notes.
+  # a User account that staff may also use. They are suggestions, not staff evidence or promises; the bridge flag plus
+  # the object draft marker is what separates them from that user's real notes. The author must have been the bridge
+  # in the note's second (the Suggest reply loader's rule), so notes a user wrote while it was not the bridge stay.
   def shumabit_draft_note?(message)
-    message.private? && message.outgoing? && message.sender_type == 'User' && message.sender_id.to_s == ENV['UMI_COMMERCE_BRIDGE_USER_ID'] &&
+    message.private? && message.outgoing? && message.sender_type == 'User' &&
+      Umi::ShumabitReply::Evidence.bridge_author?(message, *bridge_authors) &&
       message.content_attributes['shumabit_bridge'] == true && message.content_attributes['shumabit_draft_object'] == true
+  end
+
+  def bridge_authors
+    @bridge_authors ||= [Umi::ShumabitReply::Configuration.bridge_user_id, Umi::ShumabitReply::Configuration.bridge_author_intervals]
   end
 
   def message_rows(conversation, digest_content: false)

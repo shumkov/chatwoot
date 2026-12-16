@@ -77,6 +77,19 @@ RSpec.describe 'Staff product shares', type: :request do
     expect(row.content_attributes['umi_product_card']['requested_by']).to eq(bridge.id)
   end
 
+  # Author intervals only widen which earlier notes count as bridge drafts; new shares come from the live bridge user alone.
+  it 'accepts a share only from the live bridge user while the author intervals name an earlier one' do
+    earlier = create(:user, account: account, role: :administrator)
+    fence = 1.hour.ago.utc.iso8601
+    with_modified_env UMI_COMMERCE_BRIDGE_AUTHOR_INTERVALS: "#{earlier.id}@..#{fence},#{bridge.id}@#{fence}../linked" do
+      post path, params: { source_message_id: source.id, facts: facts }, headers: earlier.create_new_auth_token, as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(conversation.messages.where(private: false, message_type: :outgoing)).to be_empty
+      post path, params: { source_message_id: source.id, facts: facts }, headers: headers, as: :json
+      expect(response).to have_http_status(:ok)
+    end
+  end
+
   it 'rejects an unconfigured service principal and source from another conversation' do
     post path, params: { source_message_id: source.id, facts: facts }, headers: staff.create_new_auth_token, as: :json
     expect(response).not_to have_http_status(:ok)

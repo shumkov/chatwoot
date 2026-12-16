@@ -858,5 +858,55 @@ RSpec.describe 'Umi::Funnel::OperatorQueue' do
       expect(projected.to_json).not_to include('draft-v1')
       expect(projected.map { |attributes| attributes['shumabit_draft_object'] == true }).to eq([false, true])
     end
+
+    # The bridge user can change over time: a draft is hidden only when its author was the bridge in the draft's second,
+    # so a user's own notes from the time it was not the bridge stay staff evidence.
+    context 'with bridge author intervals' do
+      let(:old_bridge) { create(:user, account: account) }
+      let(:fence) { start + 30.minutes }
+      let(:note) do
+        lambda do |sender, at|
+          create(:message, conversation: conversation, message_type: :outgoing, private: true, sender: sender, created_at: at,
+                           content: 'Shumabit draft', content_attributes: { shumabit_bridge: true, shumabit_draft: draft_marker })
+        end
+      end
+      let(:shown) { -> { queue.show(conversation.reload.display_id)[:conversation][:messages].pluck(:id) } }
+
+      it 'hides the drafts of whoever was the bridge after a cutover and keeps the same notes by anyone else' do
+        note.call(old_bridge, fence - 0.4)
+        note.call(bridge, fence + 0.2)
+        kept = [note.call(bridge, fence - 0.4), note.call(old_bridge, fence + 0.2), note.call(old_bridge, fence + 5.minutes),
+                note.call(agent, fence - 0.4), note.call(agent, fence + 0.2)]
+        value = "#{old_bridge.id}@..#{fence.utc.iso8601},#{bridge.id}@#{fence.utc.iso8601}../linked"
+        with_modified_env UMI_COMMERCE_BRIDGE_AUTHOR_INTERVALS: value do
+          expect(shown.call).to match_array([incoming.id] + kept.map(&:id))
+        end
+      end
+
+      it 'after a rollback keeps the earlier user own notes from the dedicated user interval and hides that user drafts' do
+        rollback = fence + 30.minutes
+        note.call(old_bridge, fence - 0.4)
+        note.call(bridge, fence + 0.2)
+        note.call(bridge, rollback - 0.4)
+        note.call(old_bridge, rollback + 0.2)
+        kept = [note.call(old_bridge, fence + 0.2), note.call(old_bridge, rollback - 0.4), note.call(bridge, rollback + 0.2),
+                note.call(agent, fence + 0.2)]
+        value = "#{old_bridge.id}@..#{fence.utc.iso8601},#{bridge.id}@#{fence.utc.iso8601}..#{rollback.utc.iso8601}/linked," \
+                "#{old_bridge.id}@#{rollback.utc.iso8601}.."
+        with_modified_env UMI_COMMERCE_BRIDGE_USER_ID: old_bridge.id.to_s, UMI_COMMERCE_BRIDGE_AUTHOR_INTERVALS: value do
+          expect(shown.call).to match_array([incoming.id] + kept.map(&:id))
+        end
+      end
+
+      it 'hides no note when the setting is malformed, and warns once per export' do
+        allow(Rails.logger).to receive(:warn)
+        drafts = [note.call(old_bridge, fence - 0.4), note.call(bridge, fence + 0.2)]
+        value = "#{old_bridge.id}@..#{fence.utc.iso8601},#{bridge.id}@#{fence.utc.iso8601}..#{(fence + 30.minutes).utc.iso8601}"
+        with_modified_env UMI_COMMERCE_BRIDGE_AUTHOR_INTERVALS: value do
+          expect(shown.call).to match_array([incoming.id] + drafts.map(&:id))
+        end
+        expect(Rails.logger).to have_received(:warn).with(a_string_including('UMI_COMMERCE_BRIDGE_AUTHOR_INTERVALS')).once
+      end
+    end
   end
 end

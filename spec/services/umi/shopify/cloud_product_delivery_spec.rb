@@ -92,6 +92,29 @@ RSpec.describe Umi::Shopify::CloudProductDelivery do
     expect(provider).not_to have_received(:send_product_share)
   end
 
+  # Author intervals only widen which earlier notes count as bridge drafts; a share is delivered for the live bridge user alone.
+  it 'holds a share row written by an earlier author-interval user and delivers the live bridge user row' do
+    provider = channel.provider_service
+    allow(Whatsapp::Providers::WhatsappCloudService).to receive(:new).and_return(provider)
+    allow(provider).to receive(:send_product_share).and_return('message_id' => 'wamid.share')
+    earlier = create(:user, account: account)
+    fence = 1.hour.ago.utc.iso8601
+    # Written while the earlier user was the bridge, so only the live-user rule can refuse it.
+    row = create(:message, account: account, inbox: channel.inbox, conversation: conversation, sender: earlier, message_type: :outgoing,
+                           content: "Top\nBlack / S\n#{url}", created_at: 2.hours.ago, content_attributes: { 'umi_product_card' => card })
+    source.update!(content_attributes: source.content_attributes.merge('umi_product_share_message_id' => row.id))
+    with_modified_env UMI_PRODUCT_SHARES_CLOUD_ENABLED: 'true',
+                      UMI_COMMERCE_BRIDGE_AUTHOR_INTERVALS: "#{earlier.id}@..#{fence},#{bridge.id}@#{fence}../linked" do
+      Whatsapp::SendOnWhatsappService.new(message: row).perform
+      expect(provider).not_to have_received(:send_product_share)
+      expect(row.reload.content_attributes.dig('umi_product_delivery', 'state')).to eq('held')
+      expect(row.external_error).to eq('Product share service principal mismatch.')
+      Whatsapp::SendOnWhatsappService.new(message: message).perform
+    end
+    expect(provider).to have_received(:send_product_share).once
+    expect(message.reload.content_attributes.dig('umi_product_delivery', 'state')).to eq('accepted')
+  end
+
   it 'holds when the WhatsApp session has expired' do
     incoming.update!(created_at: 25.hours.ago)
     provider = channel.provider_service

@@ -205,6 +205,49 @@ RSpec.describe 'Umi::ShumabitReply::Loader' do
     expect(answer.body[:error]).to eq('Shumabit needs staff for this; read the latest Shumabit note.')
   end
 
+  # The bridge user can change over time: a draft counts only when its author was the bridge in the draft's second.
+  describe 'bridge author intervals' do
+    let(:old_bridge) { create(:user, account: account) }
+    let(:fence) { Time.zone.at(cutoff + 200).utc.iso8601 }
+    let(:answer) { -> { loader.new(conversation: conversation, config: Umi::ShumabitReply::Configuration.current, mode: :tap).call } }
+
+    before do
+      question
+      stub_request(:post, status_url).to_return(status_reply({ question.id => 'active' }))
+    end
+
+    it 'serves the earlier bridge user draft from before the cutover once the bridge user moves, and never a forged one after it' do
+      cutover = "#{old_bridge.id}@..#{fence},#{bridge.id}@#{fence}../linked"
+      bridge_note(covered: [question.id], at: cutoff + 200, extra: { 'reply' => 'Forged after the cutover.' }).update!(sender: old_bridge)
+      with_modified_env(UMI_COMMERCE_BRIDGE_AUTHOR_INTERVALS: cutover) { expect(answer.call.code).to eq(:pending) }
+      bridge_note(covered: [question.id], at: cutoff + 199.6, extra: { 'reply' => 'Draft before the cutover.' }).update!(sender: old_bridge)
+      expect(answer.call.code).to eq(:pending)
+      with_modified_env(UMI_COMMERCE_BRIDGE_AUTHOR_INTERVALS: cutover) do
+        expect(answer.call.body).to eq({ message: 'Draft before the cutover.' })
+      end
+    end
+
+    it 'after a rollback serves the dedicated user drafts from its interval, never the earlier user notes from that time' do
+      rollback = Time.zone.at(cutoff + 300).utc.iso8601
+      value = "#{old_bridge.id}@..#{fence},#{bridge.id}@#{fence}..#{rollback}/linked,#{old_bridge.id}@#{rollback}.."
+      with_modified_env(UMI_COMMERCE_BRIDGE_USER_ID: old_bridge.id.to_s, UMI_COMMERCE_BRIDGE_AUTHOR_INTERVALS: value) do
+        bridge_note(covered: [question.id], at: cutoff + 200, extra: { 'reply' => 'Draft by the dedicated user.' })
+        bridge_note(covered: [question.id], at: cutoff + 299.6, extra: { 'reply' => 'Forged by the earlier user.' }).update!(sender: old_bridge)
+        expect(answer.call.body).to eq({ message: 'Draft by the dedicated user.' })
+      end
+    end
+
+    it 'serves no draft when the setting is malformed, and warns' do
+      allow(Rails.logger).to receive(:warn)
+      bridge_note(covered: [question.id], at: cutoff + 200)
+      with_modified_env(UMI_COMMERCE_BRIDGE_AUTHOR_INTERVALS: "#{bridge.id}@..#{fence},#{old_bridge.id}@#{fence}..") do
+        expect(answer.call.code).to eq(:pending)
+      end
+      expect(Rails.logger).to have_received(:warn).with(a_string_including('UMI_COMMERCE_BRIDGE_AUTHOR_INTERVALS')).at_least(:once)
+      expect(answer.call.code).to eq(:loaded)
+    end
+  end
+
   describe 'without a current outcome' do
     it 'waits only while the bridge has an active membership, with Rails-built wait headers' do
       question

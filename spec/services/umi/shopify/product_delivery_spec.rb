@@ -168,6 +168,26 @@ RSpec.describe Umi::Shopify::ProductDelivery do
     expect(Facebook::Messenger::Bot).not_to have_received(:deliver)
   end
 
+  # Author intervals only widen which earlier notes count as bridge drafts; a card is delivered for the live bridge user alone.
+  it 'holds a card row written by an earlier author-interval user and delivers the live bridge user row' do
+    earlier = create(:user, account: account)
+    fence = 1.hour.ago.utc.iso8601
+    # Written while the earlier user was the bridge, so only the live-user rule can refuse it.
+    row = create(:message, account: account, inbox: inbox, conversation: conversation, sender: earlier, message_type: :outgoing, content: 'Top',
+                           created_at: 2.hours.ago, content_attributes: { 'umi_product_card' => card })
+    source.update!(content_attributes: source.content_attributes.merge('umi_product_share_message_id' => row.id))
+    with_modified_env UMI_PRODUCT_CARDS_FACEBOOK_ENABLED: 'true',
+                      UMI_COMMERCE_BRIDGE_AUTHOR_INTERVALS: "#{earlier.id}@..#{fence},#{bridge.id}@#{fence}../linked" do
+      SendReplyJob.perform_now(row.id)
+      expect(Facebook::Messenger::Bot).not_to have_received(:deliver)
+      expect(row.reload.content_attributes.dig('umi_product_delivery', 'state')).to eq('held')
+      expect(row.external_error).to eq('Product share service principal mismatch.')
+      SendReplyJob.perform_now(message.id)
+    end
+    expect(Facebook::Messenger::Bot).to have_received(:deliver).once
+    expect(message.reload.content_attributes.dig('umi_product_delivery', 'state')).to eq('accepted')
+  end
+
   it 'holds a card whose command note was not written from a signed-in session, with no provider call' do
     unsigned = create(:message, account: account, inbox: inbox, conversation: conversation, sender: staff, private: true,
                                 message_type: :outgoing, content: '/send-product https://umi.store/products/top')

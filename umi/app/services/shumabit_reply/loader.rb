@@ -82,7 +82,7 @@ class Umi::ShumabitReply::Loader
   end
 
   def read
-    Umi::ShumabitReply::Evidence.read(@conversation, bridge_user_id: @config.bridge_user_id)
+    Umi::ShumabitReply::Evidence.read(@conversation, bridge_user_id: @config.bridge_user_id, author_intervals: @config.bridge_author_intervals)
   end
 
   # The contact is read fresh every time, so a redaction committed at any earlier point denies.
