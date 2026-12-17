@@ -1,62 +1,113 @@
 # frozen_string_literal: true
 
 class Umi::Shopify::DraftCommandsController < Api::V1::Accounts::Conversations::BaseController
+  include Umi::Shumabit::NumberedStep
+
+  # A claimed read is the context read right before a draft create or a payment QR upload, so it proves freshness.
+  NUMBERED_READ_KINDS = %w[draft-order-preview draft-order-create payment-qr].freeze
+  NUMBERED_CREATE_KINDS = %w[draft-order-create].freeze
+
   before_action :bridge_context
   around_action :serialize_customer_identity
   rescue_from ArgumentError, Umi::Shopify::CommerceError, with: :invalid_command
 
   def show
+    return numbered_show if numbered?
+
     @source.with_lock do
       @command = Umi::Shopify::DraftCommand.parse!(@source)
       render json: current_receipt
     end
   end
 
-  # rubocop:disable Metrics/AbcSize
   def create
+    return numbered_create if numbered?
+
     @source.with_lock do
-      @command = Umi::Shopify::DraftCommand.parse!(@source)
-      raise ArgumentError, 'Only an explicit create command can link a new draft' unless @command[:type] == 'draft' && !@command[:preview]
+      link_draft!(@source.content)
+      render json: current_receipt
+    end
+  end
 
-      @contact.with_lock do
-        @conversation.reload
-        unless @conversation.contact_id == @contact.id && params.require(:contact_id).to_s == @contact.id.to_s
-          raise ArgumentError, 'Conversation customer changed'
-        end
+  private
 
-        id = params.require(:draft_order_id).to_s
-        existing = @source.content_attributes['umi_created_draft_id']
-        raise ArgumentError, 'Source already linked to a different draft' if existing && existing != id
+  def numbered_show
+    option = selection_option
+    done = numbered_selection.done_result(option, NUMBERED_CREATE_KINDS)
+    return render_done(done) if done
+    return head :forbidden unless commerce_inbox?
 
-        object = Umi::Shopify::DraftCommand.read!(@hook, id, @command, marker, customer_id)
-        link = Umi::Shopify::ManualLinkService.new(conversation: @conversation, actor: @source.sender).link(object)
-        @source.update!(content_attributes: @source.content_attributes.merge('umi_created_draft_id' => id))
-        Umi::Shopify::DraftLinkReconcileJob.perform_later(link.id)
+    numbered_selection.with_claimed_step(option, NUMBERED_READ_KINDS) do |step|
+      @source.with_lock do
+        @command = Umi::Shopify::DraftCommand.parse!(@source, content: step.command)
         render json: current_receipt
       end
     end
   end
 
-  # rubocop:enable Metrics/AbcSize
+  # The linked draft id is the step's result, recorded in the link's transaction.
+  def numbered_create
+    option = selection_option
+    done = numbered_selection.done_result(option, NUMBERED_CREATE_KINDS)
+    return render_done(done) if done
+    return head :forbidden unless commerce_inbox?
 
-  private
+    numbered_selection.with_claimed_step(option, NUMBERED_CREATE_KINDS) do |step|
+      @source.with_lock do
+        id = link_draft!(step.command)
+        numbered_selection.complete!(option, 'draft_order_id' => id)
+        render json: current_receipt
+      end
+    end
+  end
+
+  # rubocop:disable Metrics/AbcSize
+  def link_draft!(content)
+    @command = Umi::Shopify::DraftCommand.parse!(@source, content: content)
+    raise ArgumentError, 'Only an explicit create command can link a new draft' unless @command[:type] == 'draft' && !@command[:preview]
+
+    @contact.with_lock do
+      @conversation.reload
+      unless @conversation.contact_id == @contact.id && params.require(:contact_id).to_s == @contact.id.to_s
+        raise ArgumentError, 'Conversation customer changed'
+      end
+
+      id = params.require(:draft_order_id).to_s
+      existing = @source.content_attributes['umi_created_draft_id']
+      raise ArgumentError, 'Source already linked to a different draft' if existing && existing != id
+
+      object = Umi::Shopify::DraftCommand.read!(hook, id, @command, marker, customer_id)
+      link = Umi::Shopify::ManualLinkService.new(conversation: @conversation, actor: @source.sender).link(object)
+      @source.update!(content_attributes: @source.content_attributes.merge('umi_created_draft_id' => id))
+      Umi::Shopify::DraftLinkReconcileJob.perform_later(link.id)
+      id
+    end
+  end
+
+  # rubocop:enable Metrics/AbcSize
 
   def serialize_customer_identity(&)
     Current.account.with_lock('FOR NO KEY UPDATE', &)
   end
 
-  # rubocop:disable Metrics/AbcSize
+  # A numbered call is admitted to its inbox only after a done step has answered, so its readback works with the gates
+  # off.
   def bridge_context
-    allowed = [ENV.fetch('UMI_COMMERCE_META_INBOX_ID', '2').to_i, *Umi::Shopify::CommerceCloudInboxes.ids]
     return head :forbidden unless Current.user.is_a?(User) && Current.user.id.to_s == ENV['UMI_COMMERCE_BRIDGE_USER_ID'] &&
-                                  Current.account.id == ENV.fetch('UMI_COMMERCE_ACCOUNT_ID', '1').to_i && allowed.include?(@conversation.inbox_id)
+                                  Current.account.id == ENV.fetch('UMI_COMMERCE_ACCOUNT_ID', '1').to_i && (numbered? || commerce_inbox?)
 
     @source = @conversation.messages.find(params.require(:source_message_id))
     @contact = @conversation.contact
-    @hook = Integrations::Hook.where(account_id: Current.account.id, app_id: 'shopify', status: :enabled).sole
   end
 
-  # rubocop:enable Metrics/AbcSize
+  # Read only when a live receipt or a link needs it, so a done readback works without the hook.
+  def hook
+    @hook ||= Integrations::Hook.where(account_id: Current.account.id, app_id: 'shopify', status: :enabled).sole
+  end
+
+  def commerce_inbox?
+    [ENV.fetch('UMI_COMMERCE_META_INBOX_ID', '2').to_i, *Umi::Shopify::CommerceCloudInboxes.ids].include?(@conversation.inbox_id)
+  end
 
   def customer_id
     raise ArgumentError, 'Customer is redacted' if @contact.additional_attributes['umi_profile_redacted']
@@ -75,7 +126,7 @@ class Umi::Shopify::DraftCommandsController < Api::V1::Accounts::Conversations::
     @contact.reload
     raise ArgumentError, 'Conversation customer changed' unless @conversation.contact_id == @contact.id
 
-    result = { status: 'ready', contact_id: @contact.id, customer_id: customer_id, shop_domain: @hook.reference_id, linked_purchase: nil }
+    result = { status: 'ready', contact_id: @contact.id, customer_id: customer_id, shop_domain: hook.reference_id, linked_purchase: nil }
     if @command[:type] == 'qr'
       link = purchase_link(@command[:kind], @command[:id])
       raise ArgumentError, 'Purchase is not linked to this conversation and customer' unless link
@@ -96,7 +147,7 @@ class Umi::Shopify::DraftCommandsController < Api::V1::Accounts::Conversations::
   # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
 
   def purchase_link(kind, id)
-    scope = { account_id: Current.account.id, shop_domain: @hook.reference_id.downcase, conversation_id: @conversation.id, contact_id: @contact.id }
+    scope = { account_id: Current.account.id, shop_domain: hook.reference_id.downcase, conversation_id: @conversation.id, contact_id: @contact.id }
     return Umi::ShopifyDraftLink.active.where(scope).find_by(shopify_draft_id: id, status: 'pending') if kind == 'draft'
 
     Umi::ShopifyOrderAttribution.verified.where(scope).find_by(shopify_order_id: id)

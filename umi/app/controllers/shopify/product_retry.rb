@@ -38,7 +38,8 @@ module Umi::Shopify::ProductRetry
   def verify_product_requester!
     card = message.content_attributes.fetch('umi_product_card')
     source = @conversation.messages.find(card.fetch('source_id'))
-    requester = Umi::Shopify::ProductSource.verify!(source, card)
+    content = card.key?('selection') ? Umi::Shumabit::Selection.bound_command!(source, card['selection'], card_id: message.id) : source.content
+    requester = Umi::Shopify::ProductSource.verify!(source, card, content: content)
     raise ArgumentError, 'Staff requester changed.' unless requester == card['requested_by']
 
     Umi::Shopify::ProductSource.bound_share!(source, message)

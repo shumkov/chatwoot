@@ -8,8 +8,9 @@ class Umi::Shopify::ProductCardService
   NUMERIC_ID = Umi::Shopify::ProductSource::NUMERIC_REF
 
   # A share is either one product (`facts`, optionally as a website card with `mode: 'link'`) or a catalog selection of
-  # 2 to 30 exact variants (`items`).
-  def initialize(conversation:, source_id:, requested_by:, facts: nil, items: nil, mode: nil, sender: nil) # rubocop:disable Metrics/ParameterLists
+  # 2 to 30 exact variants (`items`). A numbered share also records the approval step that created it (`selection`), so
+  # delivery and retry can prove the card's provenance.
+  def initialize(conversation:, source_id:, requested_by:, facts: nil, items: nil, mode: nil, sender: nil, selection: nil) # rubocop:disable Metrics/ParameterLists
     raise ArgumentError, 'Send either product facts or catalog items' unless facts.nil? ^ items.nil?
     raise ArgumentError, 'Unknown product share mode' unless mode.nil? || (mode == 'link' && items.nil?)
 
@@ -20,6 +21,7 @@ class Umi::Shopify::ProductCardService
     @source_id = source_id
     @requested_by = requested_by
     @sender = sender
+    @selection = selection
   end
 
   def perform
@@ -51,7 +53,12 @@ class Umi::Shopify::ProductCardService
 
   def product_card(url)
     card = @facts.except('canonical_url').merge('version' => 1, 'url' => url, 'source_id' => @source_id, 'requested_by' => @requested_by)
-    @mode ? card.merge('mode' => @mode) : card
+    card = card.merge('mode' => @mode) if @mode
+    with_selection(card)
+  end
+
+  def with_selection(card)
+    @selection ? card.merge('selection' => @selection) : card
   end
 
   def canonical_uri(url)
@@ -78,7 +85,7 @@ class Umi::Shopify::ProductCardService
     end
     raise ArgumentError, 'A catalog selection cannot repeat a variant' unless @items.uniq { |item| item['variant_id'] }.length == @items.length
 
-    { 'version' => 1, 'items' => @items, 'source_id' => @source_id, 'requested_by' => @requested_by }
+    with_selection({ 'version' => 1, 'items' => @items, 'source_id' => @source_id, 'requested_by' => @requested_by })
   end
 
   def catalog_summary

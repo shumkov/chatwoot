@@ -1,0 +1,35 @@
+{
+  "about": "Numbered product share bodies in the shape the Shumabit bridge submits them: resolveProduct facts with snapshot_at dropped for a single card, identity-only items for a catalog list, and the nested selection next to the outer source_message_id. Key order follows the bridge. Identifiers are synthetic; source_message_id and option are filled in by each test.",
+  "single": {
+    "source_message_id": 0,
+    "facts": {
+      "product_id": "gid://shopify/Product/10",
+      "title": "Top",
+      "image_url": "https://cdn.shopify.com/top-black.jpg",
+      "canonical_url": "https://umi.store/products/top?variant=123",
+      "variant_id": "123",
+      "variant_title": "Black / S"
+    },
+    "selection": { "source_message_id": 0, "option": 0 }
+  },
+  "catalog": {
+    "source_message_id": 0,
+    "items": [
+      {
+        "product_id": "gid://shopify/Product/10",
+        "title": "Top",
+        "variant_id": "123",
+        "variant_title": "Black / S",
+        "canonical_url": "https://umi.store/products/top?variant=123"
+      },
+      {
+        "product_id": "gid://shopify/Product/10",
+        "title": "Top",
+        "variant_id": "456",
+        "variant_title": "Sand / M",
+        "canonical_url": "https://umi.store/products/top?variant=456"
+      }
+    ],
+    "selection": { "source_message_id": 0, "option": 0 }
+  }
+}

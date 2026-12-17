@@ -62,7 +62,7 @@ module Umi::Shopify::ProductDelivery # rubocop:disable Metrics/ModuleLength
     return 'Product attribution is unavailable.' unless catalog_selection?(card) || product_attribution_valid?(card)
 
     source = conversation.messages.find(card.fetch('source_id'))
-    requester = Umi::Shopify::ProductSource.verify!(source, card)
+    requester = Umi::Shopify::ProductSource.verify!(source, card, content: product_command(source, card))
     return 'Staff requester changed.' unless requester == card['requested_by']
 
     Umi::Shopify::ProductSource.bound_share!(source, message)
@@ -73,6 +73,13 @@ module Umi::Shopify::ProductDelivery # rubocop:disable Metrics/ModuleLength
 
   def product_card
     message.content_attributes.fetch('umi_product_card')
+  end
+
+  # A numbered card is checked for provenance only: it is a public message created after the approval's checks.
+  def product_command(source, card)
+    return source.content unless card.key?('selection')
+
+    Umi::Shumabit::Selection.bound_command!(source, card['selection'], card_id: message.id)
   end
 
   # A catalog selection carries no attributed link: WhatsApp adds its items to a cart instead of opening a page.

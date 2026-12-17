@@ -1,11 +1,15 @@
 # frozen_string_literal: true
 
 class Umi::Shopify::DraftCommand
-  # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
-  def self.parse!(source)
+  # A numbered step passes the command its approval claimed; a typed command is the source note itself.
+  def self.parse!(source, content: source.content)
     raise ArgumentError, 'Staff command is unavailable' unless Umi::Shopify::ProductSource.staff_source?(source)
 
-    content = source.content.to_s
+    parse_content!(content.to_s)
+  end
+
+  # rubocop:disable Metrics/CyclomaticComplexity
+  def self.parse_content!(content)
     raise ArgumentError, 'Use one complete private command' if content.match?(/[\r\n\u2028\u2029]/)
 
     qr = content.match(%r{\A/payment-qr (draft|order):([1-9]\d*)\z})
@@ -25,7 +29,7 @@ class Umi::Shopify::DraftCommand
     { type: 'draft', preview: match[1].present?, market: match[3], items: items.to_h }
   end
 
-  # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
+  # rubocop:enable Metrics/CyclomaticComplexity
 
   def self.read!(hook, id, command, marker, customer_id)
     draft = fetch_draft!(hook, id)
