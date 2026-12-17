@@ -1,0 +1,225 @@
+{
+  "version": 1,
+  "description": "Shared numbered-options fixture. cases: each options object and the exact text renderOptions returns for it. scan: texts and whether the reserved-label scan finds a reserved label after CRLF, CR, U+2028 and U+2029 become a line break. Both sides must match byte for byte.",
+  "cases": [
+    {
+      "name": "spec_example",
+      "options": {
+        "version": 1,
+        "contact_id": 55,
+        "tail_message_id": 790,
+        "dropped": 1,
+        "items": [
+          {
+            "kind": "reply",
+            "sha256": "6c03ac8e78767556cf39631aec53600f6111f63cf508e4ba5eb4afab8b595a37"
+          },
+          {
+            "kind": "send-product",
+            "command": "/send-product 45012345678901",
+            "sha256": "9263c386fb9a786be2b4bbbe33e8324adeee7d8bb2227a4c07312bfd3c8cbe33"
+          },
+          {
+            "kind": "draft-order-preview",
+            "command": "/draft-order preview 45012345678901:1 market=TH",
+            "sha256": "e6b738c564b2d9e6141dd6cbb4e7e6cf161532982cee764a9976a7c13c84220b"
+          }
+        ]
+      },
+      "output": "Numbered actions. To run them, post a private note: 1+2\n1. Send the reply above to the customer.\n2. Send this product card to the customer:\n    /send-product 45012345678901\n3. Read prices for this basket and show the create command (no write):\n    /draft-order preview 45012345678901:1 market=TH\n1 suggested action was not valid and is not numbered."
+    },
+    {
+      "name": "single_item_no_dropped",
+      "options": {
+        "version": 1,
+        "contact_id": 55,
+        "tail_message_id": 790,
+        "dropped": 0,
+        "items": [
+          {
+            "kind": "send-product",
+            "command": "/send-product 45012345678901",
+            "sha256": "9263c386fb9a786be2b4bbbe33e8324adeee7d8bb2227a4c07312bfd3c8cbe33"
+          }
+        ]
+      },
+      "output": "Numbered actions. To run them, post a private note: 1\n1. Send this product card to the customer:\n    /send-product 45012345678901"
+    },
+    {
+      "name": "gift_card_block_plural_dropped",
+      "options": {
+        "version": 1,
+        "contact_id": 55,
+        "tail_message_id": 790,
+        "dropped": 2,
+        "items": [
+          {
+            "kind": "reply",
+            "sha256": "6c03ac8e78767556cf39631aec53600f6111f63cf508e4ba5eb4afab8b595a37"
+          },
+          {
+            "kind": "gift-card-preview",
+            "command": "/gift-card preview\namount: 2000\nformat: digital\nbuyer: Test Buyer\nemail: buyer@example.invalid",
+            "sha256": "c546cae240b8bbb017a23028e17412b6ae42b2ded2d7aa1fa30baf6213d54f4c"
+          }
+        ]
+      },
+      "output": "Numbered actions. To run them, post a private note: 1+2\n1. Send the reply above to the customer.\n2. Preview this gift card order; you confirm every field came from the customer:\n    /gift-card preview\n    amount: 2000\n    format: digital\n    buyer: Test Buyer\n    email: buyer@example.invalid\n2 suggested actions were not valid and are not numbered."
+    },
+    {
+      "name": "six_items",
+      "options": {
+        "version": 1,
+        "contact_id": 55,
+        "tail_message_id": 790,
+        "dropped": 0,
+        "items": [
+          {
+            "kind": "reply",
+            "sha256": "6c03ac8e78767556cf39631aec53600f6111f63cf508e4ba5eb4afab8b595a37"
+          },
+          {
+            "kind": "send-product",
+            "command": "/send-product link https://umi.store/products/linen-dress?variant=45012345678901",
+            "sha256": "e53a800c58e19a836a5de95fd425be873b0efcccb84ad3c19b792198ee0c7eaf"
+          },
+          {
+            "kind": "draft-order-preview",
+            "command": "/draft-order preview 45012345678901:1 45012345678902:2 market=TH",
+            "sha256": "f5e6e1f7353561b17535903a88c70356ea8a75d2bec2a6f069d14f78634c5e09"
+          },
+          {
+            "kind": "draft-order-create",
+            "command": "/draft-order 45012345678901:1 45012345678902:2 market=TH",
+            "sha256": "e378bbfdfa59dc509a5c7d9e3496fc9a1f8147912331988a1bc0e8fa3fc33b65"
+          },
+          {
+            "kind": "payment-qr",
+            "command": "/payment-qr draft:1234567890",
+            "sha256": "5d2d93bec2e50cebc159391fe1e169782d54671a859a1084c66f133731af3768"
+          },
+          {
+            "kind": "back-in-stock",
+            "command": "/back-in-stock 45012345678904 buyer@example.invalid",
+            "sha256": "20478b6508f9d40fefcea000b9649da1f326bdd7376c58b6456ced40fa1918b2"
+          }
+        ]
+      },
+      "output": "Numbered actions. To run them, post a private note: 1+2\n1. Send the reply above to the customer.\n2. Send this product card to the customer:\n    /send-product link https://umi.store/products/linen-dress?variant=45012345678901\n3. Read prices for this basket and show the create command (no write):\n    /draft-order preview 45012345678901:1 45012345678902:2 market=TH\n4. Create this unpaid Shopify draft; you confirm the customer agreed this basket and market:\n    /draft-order 45012345678901:1 45012345678902:2 market=TH\n5. Prepare this payment QR privately; you confirm the terms are final:\n    /payment-qr draft:1234567890\n6. Subscribe this email to a restock alert; you confirm the customer asked for it, gave this email, and no partner store has the item:\n    /back-in-stock 45012345678904 buyer@example.invalid"
+    },
+    {
+      "name": "needs_staff_twenty_dropped",
+      "options": {
+        "version": 1,
+        "contact_id": 55,
+        "tail_message_id": 790,
+        "dropped": 20,
+        "items": [
+          {
+            "kind": "back-in-stock",
+            "command": "/back-in-stock 45012345678904 buyer@example.invalid",
+            "sha256": "20478b6508f9d40fefcea000b9649da1f326bdd7376c58b6456ced40fa1918b2"
+          }
+        ]
+      },
+      "output": "Numbered actions. To run them, post a private note: 1\n1. Subscribe this email to a restock alert; you confirm the customer asked for it, gave this email, and no partner store has the item:\n    /back-in-stock 45012345678904 buyer@example.invalid\n20 suggested actions were not valid and are not numbered."
+    }
+  ],
+  "scan": [
+    {
+      "name": "reply_to_send_label",
+      "text": "Check this first.\nreply to send: later",
+      "reserved": true
+    },
+    {
+      "name": "numbered_actions_label",
+      "text": "See the Numbered Actions below",
+      "reserved": true
+    },
+    {
+      "name": "proposed_actions_label",
+      "text": "proposed actions are listed",
+      "reserved": true
+    },
+    {
+      "name": "bare_selection_line",
+      "text": "Check.\n1+2\nThanks",
+      "reserved": true
+    },
+    {
+      "name": "bare_selection_spaces",
+      "text": "Check.\n  3  \nThanks",
+      "reserved": true
+    },
+    {
+      "name": "bare_selection_comma",
+      "text": "2,1",
+      "reserved": true
+    },
+    {
+      "name": "bare_selection_crlf",
+      "text": "Sure!\r\n1+2\r\nThanks",
+      "reserved": true
+    },
+    {
+      "name": "bare_selection_cr",
+      "text": "Hi\r1\rBye",
+      "reserved": true
+    },
+    {
+      "name": "bare_selection_u2028",
+      "text": "Check.\u20281+2",
+      "reserved": true
+    },
+    {
+      "name": "bare_selection_u2029",
+      "text": "Check.\u20292,1\u2029more",
+      "reserved": true
+    },
+    {
+      "name": "label_after_u2028",
+      "text": "Hello\u2028Numbered actions",
+      "reserved": true
+    },
+    {
+      "name": "ordered_list_prose",
+      "text": "1. First step\n2. Second step",
+      "reserved": false
+    },
+    {
+      "name": "count_prose",
+      "text": "2 items left in M.",
+      "reserved": false
+    },
+    {
+      "name": "selection_with_tab",
+      "text": "1\t",
+      "reserved": false
+    },
+    {
+      "name": "selection_with_nbsp",
+      "text": "\u00a01+2",
+      "reserved": false
+    },
+    {
+      "name": "seven_is_not_an_option",
+      "text": "7",
+      "reserved": false
+    },
+    {
+      "name": "too_many_numbers",
+      "text": "1+2+3+4+5+6+1",
+      "reserved": false
+    },
+    {
+      "name": "ok_prefix_prose",
+      "text": "Check: ok 4 more.",
+      "reserved": false
+    },
+    {
+      "name": "plain_prose",
+      "text": "Shumabit draft — review before sending:\nStaff only — not for the customer: Check the size chart.",
+      "reserved": false
+    }
+  ]
+}

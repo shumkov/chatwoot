@@ -7,10 +7,11 @@ class Umi::Shopify::ProductSource
   MAX_ITEMS = 30
   NUMERIC_REF = /\A[1-9]\d*\z/
 
-  def self.verify!(source, payload)
+  # A numbered step passes the command its approval claimed; a typed command is the source note itself.
+  def self.verify!(source, payload, content: source.content)
     raise ArgumentError, 'Staff command is unavailable' unless staff_source?(source)
 
-    mode, refs = parse_command(source.content.to_s)
+    mode, refs = parse_command(content.to_s)
     if refs.one?
       verify_single!(refs.sole, mode, payload)
     else
