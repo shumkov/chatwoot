@@ -7,7 +7,7 @@
 class Umi::ShumabitReply::Evidence
   OUTCOMES = %w[reply no_reply needs_staff still_applies non_actionable unsupported failed invalid
                 public_reply_sent resolved not_received_newer member_deleted interrupted].freeze
-  FIELDS = %i[id message_type private sender_type sender_id status created_at content_attributes].freeze
+  FIELDS = %i[id account_id message_type private sender_type sender_id status created_at content_attributes].freeze
   MAX_SAFE_INTEGER = (2**53) - 1
   OPTIONAL_ID_LISTS = %w[inspect_message_ids open_message_ids open_suffix origin_covered_message_ids].freeze
 
@@ -98,8 +98,7 @@ class Umi::ShumabitReply::Evidence
       return false unless marker['row_key'].is_a?(String) && marker['row_key'].match?(/\A#{account_id}:[1-9]\d*\z/) &&
                           id?(marker['row_key'].split(':').last.to_i)
 
-      covered = marker['covered_message_ids']
-      return false unless ordered_ids?(covered) && id?(marker['source_message_id']) && covered.include?(marker['source_message_id'])
+      return false unless valid_coverage?(marker, account_id)
       return false unless safe_integer?(marker['eligible_after']) && !marker['eligible_after'].negative?
       return false unless marker['seen_digest'].is_a?(String) && marker['seen_digest'].match?(/\A[a-f0-9]{64}\z/)
       return false unless OUTCOMES.include?(marker['outcome'])
@@ -109,6 +108,19 @@ class Umi::ShumabitReply::Evidence
 
       id?(marker['origin_note_id']) && ordered_ids?(marker['origin_covered_message_ids']) &&
         safe_integer?(marker['origin_created_at']) && !marker['origin_created_at'].negative?
+    end
+
+    # For a staff request the source is the private mention, outside the set of customer messages.
+    def valid_coverage?(marker, account_id)
+      source = marker['source_message_id']
+      return false unless id?(source)
+
+      covered = marker['covered_message_ids']
+      if marker['staff_initiated'] == true
+        return covered == [] && marker['row_key'] == "#{account_id}:#{source}" && %w[reply needs_staff].include?(marker['outcome'])
+      end
+
+      ordered_ids?(covered) && covered.include?(source)
     end
 
     def reply_fields?(marker)
@@ -165,9 +177,11 @@ class Umi::ShumabitReply::Evidence
 
   # The newest trusted note made with knowledge of exactly the current eligible input.
   def current_note
-    trusted_notes.reverse.find do |note|
-      self.class.seen_digest(eligible_ids(note.marker['eligible_after'])) == note.marker['seen_digest']
-    end
+    trusted_notes.reverse.find { |note| seen_digest_matches?(note.marker) }
+  end
+
+  def seen_digest_matches?(marker)
+    self.class.seen_digest(eligible_ids(marker['eligible_after'])) == marker['seen_digest']
   end
 
   def uncovered_ids(eligible_after)

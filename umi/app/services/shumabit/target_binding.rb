@@ -13,8 +13,8 @@
 # all to the same option-bearing note, which must be the latest marker note with no deleted bridge note after it.
 # Without one: no option-bearing note means no binding (the number is an ordinary note); otherwise only the latest
 # option-bearing note can be bound, and never an older one. Stale or used is checked before a second open draft is
-# counted. Results: nil, `{ invalid: reason }` (`no_target`, `stale_target`, `ambiguous_target`) or the digests of
-# the bound note.
+# counted. Results: nil, `{ invalid: reason }` (`no_target`, `stale_target`, `ambiguous_target`, `customer_wrote`)
+# or the digests of the bound note.
 class Umi::Shumabit::TargetBinding
   FIELDS = %i[id created_at private message_type sender_type sender_id source_id content_attributes].freeze
 
@@ -41,19 +41,25 @@ class Umi::Shumabit::TargetBinding
     target = option_notes.last
     return if target.nil?
     return invalid('no_target') unless current?(target)
-    return invalid('stale_target') if stale?(target) || used?(target)
-    return invalid('ambiguous_target') if competitors(target).any?
 
-    bound(target)
+    bind(target, bare: true)
   end
 
-  def referenced # rubocop:disable Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
+  def referenced # rubocop:disable Metrics/CyclomaticComplexity
     ids = referenced_ids
     target = ids&.uniq&.one? && notes.find { |note| note.message.id == ids.first }
     return invalid('no_target') unless target && option_bearing?(target) && current?(target)
-    return invalid('stale_target') if stale?(target) || used?(target)
 
-    bound(target)
+    bind(target, bare: false)
+  end
+
+  def bind(target, bare:)
+    return invalid('no_target') unless Umi::Shumabit::Selection.valid_request_source?(@evidence, target.marker, target.message)
+    return invalid('customer_wrote') if target.marker['staff_initiated'] == true && !@evidence.seen_digest_matches?(target.marker)
+    return invalid('stale_target') if stale?(target)
+    return invalid('ambiguous_target') if bare && competitors(target).any?
+
+    binding_digests(target)
   end
 
   # The ids every supplied reference resolves to, or nil when one does not resolve to exactly one message. Any value
@@ -104,7 +110,9 @@ class Umi::Shumabit::TargetBinding
   end
 
   def stale?(note)
-    public_rows.any? { |row| after?(row, note.message) }
+    return true if @conversation.resolved? && note.marker['staff_initiated'] != true
+
+    public_rows.any? { |row| after?(row, note.message) } || used?(note)
   end
 
   def used?(note)
@@ -118,13 +126,19 @@ class Umi::Shumabit::TargetBinding
     end
   end
 
-  # Other unused option-bearing notes in the open turn, except the drafts the target revises.
+  # Other unused option-bearing notes in the open turn, except the drafts the target supersedes.
   def competitors(target)
     turn_start = public_rows.max_by { |row| order_key(row) }
     chain = revision_chain(target)
     option_notes.reject do |note|
-      note.equal?(target) || chain.include?(note.message.id) || used?(note) || (turn_start && !after?(note.message, turn_start))
+      note.equal?(target) || superseded?(note, target, chain) || used?(note) || (turn_start && !after?(note.message, turn_start))
     end
+  end
+
+  # Standalone requests replace earlier standalone drafts without a revision_of link.
+  def superseded?(note, target, chain)
+    chain.include?(note.message.id) ||
+      (target.marker['staff_initiated'] == true && note.marker['staff_initiated'] == true && after?(target.message, note.message))
   end
 
   def revision_chain(note)
@@ -153,7 +167,7 @@ class Umi::Shumabit::TargetBinding
     { 'invalid' => reason }
   end
 
-  def bound(note)
+  def binding_digests(note)
     content = Message.where(id: note.message.id).pick(:content).to_s
     { 'draft_note_id' => note.message.id, 'note_sha256' => Umi::Shumabit::SelectionOptions.sha256(content),
       'marker_sha256' => Umi::Shumabit::SelectionOptions.sha256(Umi::Shumabit::SelectionOptions.canonical_json(note.marker)) }
