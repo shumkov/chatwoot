@@ -48,6 +48,105 @@ RSpec.describe 'Numbered Shumabit replies', type: :request do
     expect(message.send(:human_response?)).to be(true)
   end
 
+  it 'refuses to bind an automatic draft in a resolved conversation' do
+    conversation.resolved!
+    claim.call
+    expect(approval.reload.content_attributes['umi_selection_binding']).to eq('invalid' => 'stale_target')
+    expect(response.parsed_body['reason']).to eq('stale_target')
+  end
+
+  context 'with a staff-initiated draft after an answered question' do
+    let(:answer) { create(:message, account: account, inbox: inbox, conversation: conversation, sender: staff, message_type: :outgoing) }
+    let(:mention) do
+      Umi::SignedInNoteProvenance.signed_in_sender(staff.id) do
+        create(:message, account: account, inbox: inbox, conversation: conversation, sender: staff, private: true, message_type: :outgoing,
+                         content: '@shumabit Please follow up')
+      end
+    end
+    let(:options) { super().merge('tail_message_id' => answer.id) }
+    let(:marker) do
+      super().merge('staff_initiated' => true, 'covered_message_ids' => [], 'source_message_id' => mention.id,
+                    'row_key' => "#{account.id}:#{mention.id}")
+    end
+
+    before do
+      answer
+      conversation.resolved!
+    end
+
+    it 'keeps the chat resolved through claim and opens it only when the approved reply is created' do
+      claim.call
+      expect(response).to have_http_status(:ok), response.body
+      expect(approval.reload.content_attributes.dig('umi_selection_binding', 'draft_note_id')).to eq(draft.id)
+      expect(conversation.reload).to be_resolved
+      send_reply.call
+      expect(response.parsed_body['status']).to eq('created')
+      expect(conversation.reload).to be_open
+      expect(public_rows.call.find(response.parsed_body['message_id'])).to have_attributes(sender: staff, content: reply)
+      expect(approval.reload.content_attributes.dig('umi_selection', 'steps', '1', 'state')).to eq('done')
+    end
+
+    it 'uses the status under lock if the conversation is resolved while the reply request is starting' do
+      conversation.open!
+      claim.call
+      allow(Contact).to receive(:lock).and_wrap_original do |original, *args|
+        Conversation.where(id: conversation.id).update_all(status: :resolved)
+        original.call(*args)
+      end
+      send_reply.call
+      expect(response.parsed_body['status']).to eq('created')
+      expect(conversation.reload).to be_open
+    end
+
+    it 'permanently refuses a draft when a customer writes before approval' do
+      draft
+      create(:message, account: account, inbox: inbox, conversation: conversation, sender: contact, message_type: :incoming)
+      claim.call
+      expect(approval.reload.content_attributes['umi_selection_binding']).to eq('invalid' => 'customer_wrote')
+      expect(response.parsed_body['reason']).to eq('customer_wrote')
+    end
+
+    it 'checks the seen digest again after claim even with no covered messages' do
+      claim.call
+      create(:message, account: account, inbox: inbox, conversation: conversation, sender: contact, message_type: :incoming)
+      expect(attempt.call).to eq([0, 422, %w[held customer_wrote], []])
+    end
+
+    it 'leaves the chat resolved outside the WhatsApp window' do
+      incoming.update_columns(created_at: 25.hours.ago)
+      claim.call
+      expect(attempt.call).to eq([0, 422, %w[held window_closed], []])
+      expect(conversation.reload).to be_resolved
+    end
+
+    context 'with a needs_staff action and no eligible customer messages' do
+      let(:items) { super().drop(1) }
+      let(:marker) do
+        super().except('reply').merge('outcome' => 'needs_staff', 'eligible_after' => incoming.created_at.to_i,
+                                      'seen_digest' => Umi::ShumabitReply::Evidence.seen_digest([]))
+      end
+      let(:draft_content) { "#{head}\n\n#{Umi::Shumabit::SelectionOptions.render_options(options)}" }
+
+      it 'claims the command without reopening the chat' do
+        claim.call
+        expect(response.parsed_body).to include('kind' => 'send-product', 'draft_note_id' => draft.id)
+        expect(conversation.reload).to be_resolved
+      end
+    end
+
+    context 'when rewriting a store link exceeds the channel limit' do
+      let(:reply) { "https://umi.store/products/top #{'a' * (4096 - 31)}" }
+
+      it 'rolls back the reopen and the reply together' do
+        allow(Umi::Shopify::OrderLinkTokenService).to receive(:mint).and_return('token')
+        claim.call
+        expect(attempt.call).to eq([0, 422, %w[held too_long], []])
+        expect(conversation.reload).to be_resolved
+        expect(approval.reload.content_attributes.dig('umi_selection', 'steps', '1', 'state')).to eq('claimed')
+      end
+    end
+  end
+
   # The operator queue reads in a repeatable-read snapshot, so these examples run in one such transaction and roll it
   # back instead of using the test transaction.
   describe 'in the operator queue' do

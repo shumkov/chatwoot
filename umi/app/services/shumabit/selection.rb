@@ -17,7 +17,7 @@ class Umi::Shumabit::Selection # rubocop:disable Metrics/ClassLength
   RECORD = 'umi_selection'
   SOURCE = 'umi_selection_source_id'
   BINDING = Umi::SelectionReservedAttributes::BINDING
-  INVALID_REASONS = %w[no_target ambiguous_target stale_target].freeze
+  INVALID_REASONS = %w[no_target ambiguous_target stale_target customer_wrote].freeze
   BRIDGE_VERIFIED = Umi::Shumabit::SelectionOptions::KINDS - Umi::Shumabit::SelectionOptions::CHATWOOT_VERIFIED
   TEXTS = {
     'source_changed' => 'Held: the approval note changed or is no longer a signed-in staff approval.',
@@ -309,7 +309,7 @@ class Umi::Shumabit::Selection # rubocop:disable Metrics/ClassLength
     membership!(marker)
     tail!(marker['options'], record)
     held!(:conversation_changed) if @conversation.contact_id != marker.dig('options', 'contact_id') ||
-                                    Umi::ShumabitReply::Evidence.redacted?(@contact) || @conversation.resolved?
+                                    Umi::ShumabitReply::Evidence.redacted?(@contact) || (@conversation.resolved? && marker['staff_initiated'] != true)
 
     items = marker.dig('options', 'items')
     held!(:invalid_selection) unless option.between?(1, items.length)
@@ -340,7 +340,7 @@ class Umi::Shumabit::Selection # rubocop:disable Metrics/ClassLength
     after = marker['eligible_after']
     covered = marker['covered_message_ids'] + Array(marker['origin_covered_message_ids'])
     held!(:member_deleted) unless covered.all? { |id| actual_member?(@evidence.message(id), after) }
-    held!(:customer_wrote) unless Umi::ShumabitReply::Evidence.seen_digest(@evidence.eligible_ids(after)) == marker['seen_digest']
+    held!(:customer_wrote) unless @evidence.seen_digest_matches?(marker)
   end
 
   def actual_member?(message, after)

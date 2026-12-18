@@ -64,6 +64,24 @@ RSpec.describe 'Umi::ShumabitReply::Evidence' do
   end
 
   describe 'trusted notes' do
+    it 'accepts empty coverage only for a staff-initiated reply or staff action with a positive source id' do
+      request = create(:message, conversation: conversation, message_type: :outgoing, private: true, content: '@shumabit Follow up')
+      staff_marker = marker.merge('staff_initiated' => true, 'covered_message_ids' => [], 'source_message_id' => request.id,
+                                  'row_key' => "#{account.id}:#{request.id}")
+      note = build(:message, conversation: conversation, message_type: :outgoing, private: true, sender: bridge)
+      read = lambda do |changes|
+        note.content_attributes = { 'shumabit_bridge' => true, 'shumabit_draft' => staff_marker.merge(changes) }
+        evidence_class.marker(note, account.id, bridge.id, nil)
+      end
+
+      expect(read.call({})).to eq(staff_marker)
+      expect(read.call('outcome' => 'needs_staff')).to include('outcome' => 'needs_staff')
+      [{ 'staff_initiated' => 'true' }, { 'staff_initiated' => false }, { 'source_message_id' => 0 }, { 'row_key' => "#{account.id}:#{question.id}" },
+       { 'source_message_id' => request.id.to_s }, { 'covered_message_ids' => [request.id] }, { 'outcome' => 'no_reply' }].each do |change|
+        expect(read.call(change)).to be_nil, change.inspect
+      end
+    end
+
     it 'trusts only the exact bridge marker shape from the bridge user' do
       note = create(:message, conversation: conversation, message_type: :outgoing, private: true, sender: bridge, content: 'note',
                               created_at: Time.zone.at(cutoff + 20),

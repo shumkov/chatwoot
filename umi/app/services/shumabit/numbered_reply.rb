@@ -15,6 +15,8 @@ class Umi::Shumabit::NumberedReply
   def perform(option, content, sha) # rubocop:disable Metrics/CyclomaticComplexity
     @selection.with_claimed_step(option, %w[reply]) do |step|
       held!(:digest_mismatch) unless content == step.reply && sha == step.sha256 && Umi::Shumabit::SelectionOptions.sha256(content) == sha
+      # Selection locks a separate instance. Refresh the request's copy under that lock before checking the inbox and status.
+      @conversation.reload
       limit = Umi::ShumabitReply::Loader::CHANNEL_LIMITS[Umi::ShumabitReply::Loader.channel_profile(@conversation.inbox)]
       rule = Umi::ShumabitReply::Evidence.text_check(content, limit)
       held!(rule == 'too_long' ? :too_long : :text_check) if rule
@@ -29,6 +31,7 @@ class Umi::Shumabit::NumberedReply
 
   def create!(step, content, sha, limit)
     approval = @selection.approval
+    @conversation.open! if @conversation.resolved?
     message = Umi::SelectionReservedAttributes.write do
       @conversation.messages.create!(account_id: @conversation.account_id, inbox_id: @conversation.inbox_id, sender: approval.sender,
                                      message_type: :outgoing, content_type: :text, private: false, content: content,
