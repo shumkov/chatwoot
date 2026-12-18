@@ -125,11 +125,18 @@ class Umi::Shumabit::Selection # rubocop:disable Metrics/ClassLength
     end
     # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
 
-    # A signed-in staff approval: a private outgoing note by an account user other than the bridge user, not written
+    # A signed-in staff note: a private outgoing note by an account user other than the bridge user, not written
     # by the bridge and not deleted, carrying its sender's signed-in provenance.
     def admitted?(source)
       source.present? && Umi::Shopify::ProductSource.staff_source?(source) &&
         source.sender_id != Umi::Shumabit::SelectionConfiguration.bridge_user_id
+    end
+
+    def valid_request_source?(evidence, marker, target)
+      return true unless marker['staff_initiated'] == true
+
+      source = evidence.message(marker['source_message_id'])
+      admitted?(source) && source.account_id == target.account_id && source.id < target.id && source.created_at.to_i <= target.created_at.to_i
     end
   end
 
@@ -337,6 +344,8 @@ class Umi::Shumabit::Selection # rubocop:disable Metrics/ClassLength
 
   # Every covered message is still an actual customer message, and the customer wrote nothing new since the draft.
   def membership!(marker)
+    held!(:target_changed) unless self.class.valid_request_source?(@evidence, marker, @target)
+
     after = marker['eligible_after']
     covered = marker['covered_message_ids'] + Array(marker['origin_covered_message_ids'])
     held!(:member_deleted) unless covered.all? { |id| actual_member?(@evidence.message(id), after) }

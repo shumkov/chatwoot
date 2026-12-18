@@ -74,6 +74,66 @@ RSpec.describe 'Numbered Shumabit replies', type: :request do
       conversation.resolved!
     end
 
+    it 'binds a bare 1 to the second standalone draft and sends only its reply' do
+      draft
+      second_request = Umi::SignedInNoteProvenance.signed_in_sender(staff.id) do
+        create(:message, account: account, inbox: inbox, conversation: conversation, sender: staff, private: true, message_type: :outgoing,
+                         content: '@shumabit Ask about the size instead')
+      end
+      text = 'What size would you like?'
+      sha = Digest::SHA256.hexdigest(text)
+      second_marker = marker.merge('source_message_id' => second_request.id, 'row_key' => "#{account.id}:#{second_request.id}",
+                                   'reply' => text, 'options' => options.merge('items' => [items.first.merge('sha256' => sha), *items.drop(1)]))
+      second = create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, private: true, message_type: :outgoing,
+                                content: draft_content.sub(reply, text),
+                                content_attributes: { 'shumabit_bridge' => true, 'shumabit_draft' => second_marker })
+
+      claim.call
+      expect(approval.reload.content_attributes.dig('umi_selection_binding', 'draft_note_id')).to eq(second.id)
+      expect(response.parsed_body).to include('draft_note_id' => second.id, 'kind' => 'reply')
+      send_reply.call(body.merge(content: text, sha256: sha))
+      expect(response.parsed_body['status']).to eq('created')
+      expect(public_rows.call.where.not(id: answer.id).sole.content).to eq(text)
+      expect(draft.reload.content_attributes['umi_selection_source_id']).to be_nil
+    end
+
+    it 'still treats an unused automatic draft as a competitor' do
+      automatic = marker.except('staff_initiated').merge(
+        'source_message_id' => incoming.id, 'row_key' => "#{account.id}:#{incoming.id}", 'covered_message_ids' => [incoming.id]
+      )
+      create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, private: true, message_type: :outgoing,
+                       content: draft_content, content_attributes: { 'shumabit_bridge' => true, 'shumabit_draft' => automatic })
+      claim.call
+      expect(response.parsed_body['reason']).to eq('ambiguous_target')
+    end
+
+    {
+      'missing' => ->(note) { note.delete },
+      'deleted' => ->(note) { note.update!(content_attributes: note.content_attributes.merge('deleted' => true)) },
+      'unsigned' => ->(note) { note.update!(content_attributes: {}) },
+      'spoofed' => ->(note) { note.update_columns(content_attributes: { Umi::SignedInNoteProvenance::KEY => note.sender_id + 1 }) },
+      'later than the draft' => ->(note) { note.update_columns(created_at: 1.minute.from_now) }
+    }.each do |condition, invalidate|
+      it "refuses to bind a draft when the source note is #{condition}" do
+        draft
+        invalidate.call(mention)
+        expect(approval.reload.content_attributes['umi_selection_binding']).to eq('invalid' => 'no_target')
+      end
+
+      it "holds a claimed reply when its source note is #{condition}" do
+        claim.call
+        expect(response).to have_http_status(:ok), response.body
+        invalidate.call(mention)
+        expect(attempt.call).to eq([0, 422, %w[held target_changed], []])
+        expect(conversation.reload).to be_resolved
+      end
+    end
+
+    it 'refuses even a signed-in note from the bridge user' do
+      mention.update_columns(sender_id: bridge.id, content_attributes: { Umi::SignedInNoteProvenance::KEY => bridge.id })
+      expect(approval.reload.content_attributes['umi_selection_binding']).to eq('invalid' => 'no_target')
+    end
+
     it 'keeps the chat resolved through claim and opens it only when the approved reply is created' do
       claim.call
       expect(response).to have_http_status(:ok), response.body

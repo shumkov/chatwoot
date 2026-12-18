@@ -7,7 +7,7 @@
 class Umi::ShumabitReply::Evidence
   OUTCOMES = %w[reply no_reply needs_staff still_applies non_actionable unsupported failed invalid
                 public_reply_sent resolved not_received_newer member_deleted interrupted].freeze
-  FIELDS = %i[id message_type private sender_type sender_id status created_at content_attributes].freeze
+  FIELDS = %i[id account_id message_type private sender_type sender_id status created_at content_attributes].freeze
   MAX_SAFE_INTEGER = (2**53) - 1
   OPTIONAL_ID_LISTS = %w[inspect_message_ids open_message_ids open_suffix origin_covered_message_ids].freeze
 

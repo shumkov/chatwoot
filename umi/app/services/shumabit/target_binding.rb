@@ -54,8 +54,9 @@ class Umi::Shumabit::TargetBinding
   end
 
   def bind(target, bare:)
+    return invalid('no_target') unless Umi::Shumabit::Selection.valid_request_source?(@evidence, target.marker, target.message)
     return invalid('customer_wrote') if target.marker['staff_initiated'] == true && !@evidence.seen_digest_matches?(target.marker)
-    return invalid('stale_target') if stale?(target) || used?(target)
+    return invalid('stale_target') if stale?(target)
     return invalid('ambiguous_target') if bare && competitors(target).any?
 
     binding_digests(target)
@@ -111,7 +112,7 @@ class Umi::Shumabit::TargetBinding
   def stale?(note)
     return true if @conversation.resolved? && note.marker['staff_initiated'] != true
 
-    public_rows.any? { |row| after?(row, note.message) }
+    public_rows.any? { |row| after?(row, note.message) } || used?(note)
   end
 
   def used?(note)
@@ -125,13 +126,19 @@ class Umi::Shumabit::TargetBinding
     end
   end
 
-  # Other unused option-bearing notes in the open turn, except the drafts the target revises.
+  # Other unused option-bearing notes in the open turn, except the drafts the target supersedes.
   def competitors(target)
     turn_start = public_rows.max_by { |row| order_key(row) }
     chain = revision_chain(target)
     option_notes.reject do |note|
-      note.equal?(target) || chain.include?(note.message.id) || used?(note) || (turn_start && !after?(note.message, turn_start))
+      note.equal?(target) || superseded?(note, target, chain) || used?(note) || (turn_start && !after?(note.message, turn_start))
     end
+  end
+
+  # Standalone requests replace earlier standalone drafts without a revision_of link.
+  def superseded?(note, target, chain)
+    chain.include?(note.message.id) ||
+      (target.marker['staff_initiated'] == true && note.marker['staff_initiated'] == true && after?(target.message, note.message))
   end
 
   def revision_chain(note)
