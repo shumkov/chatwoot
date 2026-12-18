@@ -307,14 +307,17 @@ class Umi::Funnel::OperatorQueue
     Array(@messages[conversation.id]).reject { |message| message.content_attributes['deleted'] || shumabit_draft_note?(message) }
   end
 
-  # The bridge posts its unsent draft-path notes (reply drafts, staff-review and assist outcomes) as private notes from
-  # a User account that staff may also use. They are suggestions, not staff evidence or promises; the bridge flag plus
-  # the object draft marker is what separates them from that user's real notes. The author must have been the bridge
-  # in the note's second (the Suggest reply loader's rule), so notes a user wrote while it was not the bridge stay.
+  # Drafts and their companion notes are generated suggestions. Require the marker and a trusted author at the note's
+  # timestamp because staff can also write from the same User account.
   def shumabit_draft_note?(message)
-    message.private? && message.outgoing? && message.sender_type == 'User' &&
-      Umi::ShumabitReply::Evidence.bridge_author?(message, *bridge_authors) &&
-      message.content_attributes['shumabit_bridge'] == true && message.content_attributes['shumabit_draft_object'] == true
+    return false unless message.private? && message.outgoing? && message.sender_type == 'User' &&
+                        Umi::ShumabitReply::Evidence.bridge_author?(message, *bridge_authors)
+
+    attributes = message.content_attributes
+    bridge_marker = attributes['shumabit_bridge']
+    return bridge_marker['companion'] == true if bridge_marker.is_a?(Hash)
+
+    bridge_marker == true && attributes['shumabit_draft_object'] == true
   end
 
   def bridge_authors

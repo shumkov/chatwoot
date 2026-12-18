@@ -813,9 +813,23 @@ RSpec.describe 'Umi::Funnel::OperatorQueue' do
       expect(queue.show(conversation.reload.display_id)[:conversation][:messages].pluck(:id)).to eq([incoming.id])
     end
 
+    it 'omits bridge companions from staff evidence and analysis revisions', :aggregate_failures do
+      before = queue.show(conversation.reload.display_id)[:conversation]
+      { translation: 'Translation (EN)', staff: 'Note for staff' }.each do |kind, content|
+        create(:message, conversation: conversation, message_type: :outgoing, private: true, sender: bridge, created_at: start + 1.minute,
+                         content: content, content_attributes: { shumabit_bridge: { version: 1, companion: true, kind: kind, row_key: '1:2' } })
+      end
+      detail = queue.show(conversation.display_id)[:conversation]
+      expect(detail[:messages].pluck(:id)).to eq([incoming.id])
+      expect(detail[:revision]).to eq(before[:revision])
+      expect(queue.index[:conversations].sole[:revision]).to eq(before[:revision])
+    end
+
     it 'keeps genuine staff notes, mention answers and receipts from the same shared user as human evidence' do
       before = queue.show(conversation.reload.display_id)[:conversation][:revision]
-      notes = [{}, { shumabit_bridge: true }, { shumabit_bridge: true, shumabit_commerce: { source_message_id: incoming.id } }].map do |attributes|
+      markers = [{}, { shumabit_bridge: true }, { shumabit_bridge: true, shumabit_commerce: { source_message_id: incoming.id } },
+                 { shumabit_bridge: { companion: false } }, { shumabit_bridge: { companion: 'true' } }]
+      notes = markers.map do |attributes|
         create(:message, conversation: conversation, message_type: :outgoing, private: true, sender: bridge, created_at: start + 1.minute,
                          content: 'Courier booked for tomorrow', content_attributes: attributes)
       end
