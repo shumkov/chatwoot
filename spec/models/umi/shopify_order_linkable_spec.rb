@@ -30,6 +30,54 @@ RSpec.describe Message, 'with Shopify order-link rewriting' do
     expect(enqueued_content).to match(%r{https://umi\.store/products/test-handle\?umi_cw=[^\s]+})
   end
 
+  [
+    [:channel_facebook_page, 'instagram_direct_message', 1_000],
+    [:channel_instagram, nil, 1_000],
+    [:channel_facebook_page, nil, 2_000],
+    [:channel_whatsapp, nil, 4_096, { provider: 'whatsapp_cloud', sync_templates: false, validate_provider_config: false }],
+    [:channel_twilio_sms, nil, 1_600],
+    [:channel_line, nil, 5_000],
+    [:channel_widget, nil, 150_000]
+  ].each do |factory, type, limit, options|
+    context "with a limit of #{limit} UTF-16 code units on #{factory}" do
+      let(:service) { Umi::Shopify::OrderLinkTokenService }
+      let(:channel) { create(factory, **options.to_h) }
+      let(:content) do
+        # The emoji takes two UTF-16 code units. Each Thai padding character takes one.
+        url = 'https://umi.store/pages/stores'
+        padding = limit - 2 - 1 - url.length - '?umi_cw='.length - 47
+        "😀#{'ก' * padding} #{url}"
+      end
+      let(:message) { build(:message, account: channel.account, inbox: channel.inbox, message_type: :outgoing, content: content) }
+
+      before do
+        allow(Facebook::Messenger::Subscriptions).to receive(:subscribe).and_return(true)
+        message.conversation.additional_attributes = { 'type' => type } if type
+        allow(service).to receive(:discard).and_call_original
+      end
+
+      it 'rewrites an emoji reply that fits exactly' do
+        message.save!
+
+        expect(message.reload.content).to start_with("#{content}?umi_cw=2.")
+        expect(message.content.encode('UTF-16LE').bytesize / 2).to eq(limit)
+        expect(service).not_to have_received(:discard)
+      end
+
+      it 'keeps the original reply and removes the unused claim one UTF-16 code unit over the limit' do
+        original = "x#{content}"
+        message.content = original
+        message.save!
+
+        expect(message.reload.content).to eq(original)
+        expect(SendReplyJob).to have_received(:perform_later).with(message.id)
+        expect(service).to have_received(:discard).once do |token|
+          expect { service.peek(token) }.to raise_error(service::Replay)
+        end
+      end
+    end
+  end
+
   it 'keeps creating the reply when Redis is unavailable' do
     allow(Redis::Alfred).to receive(:set).and_raise(Redis::CannotConnectError, 'Redis unavailable')
     allow(Redis::Alfred).to receive(:delete)
