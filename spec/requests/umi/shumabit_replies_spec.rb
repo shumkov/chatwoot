@@ -197,11 +197,13 @@ RSpec.describe 'Numbered Shumabit replies', type: :request do
     context 'when a rewritten store link fits in characters but exceeds the UTF-16 limit' do
       let(:reply) { "https://umi.store/products/top #{'😀' * 60}#{'a' * (4096 - 31 - 120)}" }
 
-      it 'rolls back the reopen and the reply together' do
+      it 'reopens the chat and sends the original approved reply without attribution' do
         claim.call
-        expect(attempt.call).to eq([0, 422, %w[held too_long], []])
-        expect(conversation.reload).to be_resolved
-        expect(approval.reload.content_attributes.dig('umi_selection', 'steps', '1', 'state')).to eq('claimed')
+        send_reply.call
+        expect(response).to have_http_status(:ok)
+        expect(public_rows.call.where.not(id: answer.id).sole.content).to eq(reply)
+        expect(conversation.reload).to be_open
+        expect(approval.reload.content_attributes.dig('umi_selection', 'steps', '1', 'state')).to eq('done')
       end
     end
   end

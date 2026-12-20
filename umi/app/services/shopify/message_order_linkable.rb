@@ -49,7 +49,7 @@ module Umi::Shopify::MessageOrderLinkable
 
   def apply_shopify_order_link_rewrite(token)
     rewritten_content = content && rewrite_text(content, token)
-    return if rewritten_content && rewritten_content.length > shopify_order_link_content_limit
+    return if rewritten_content && rewritten_content.encode('UTF-16LE').bytesize / 2 > shopify_order_link_content_limit
 
     rewritten_attributes = rewrite_email_content(token)
     self.content = rewritten_content if content

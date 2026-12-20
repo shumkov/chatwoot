@@ -39,10 +39,15 @@ RSpec.describe Message, 'with Shopify order-link rewriting' do
     [:channel_line, nil, 5_000],
     [:channel_widget, nil, 150_000]
   ].each do |factory, type, limit, options|
-    context "with a #{limit}-character limit on #{factory}" do
+    context "with a limit of #{limit} UTF-16 code units on #{factory}" do
       let(:service) { Umi::Shopify::OrderLinkTokenService }
       let(:channel) { create(factory, **options.to_h) }
-      let(:content) { ' https://umi.store/pages/stores'.rjust(limit - '?umi_cw='.length - 47, 'ก') }
+      let(:content) do
+        # The emoji takes two UTF-16 code units. Each Thai padding character takes one.
+        url = 'https://umi.store/pages/stores'
+        padding = limit - 2 - 1 - url.length - '?umi_cw='.length - 47
+        "😀#{'ก' * padding} #{url}"
+      end
       let(:message) { build(:message, account: channel.account, inbox: channel.inbox, message_type: :outgoing, content: content) }
 
       before do
@@ -51,15 +56,15 @@ RSpec.describe Message, 'with Shopify order-link rewriting' do
         allow(service).to receive(:discard).and_call_original
       end
 
-      it 'rewrites a reply that fits exactly' do
+      it 'rewrites an emoji reply that fits exactly' do
         message.save!
 
         expect(message.reload.content).to start_with("#{content}?umi_cw=2.")
-        expect(message.content.length).to eq(limit)
+        expect(message.content.encode('UTF-16LE').bytesize / 2).to eq(limit)
         expect(service).not_to have_received(:discard)
       end
 
-      it 'keeps the original reply and removes the unused claim one character over the limit' do
+      it 'keeps the original reply and removes the unused claim one UTF-16 code unit over the limit' do
         original = "x#{content}"
         message.content = original
         message.save!
