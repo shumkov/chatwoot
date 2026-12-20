@@ -47,7 +47,9 @@ RSpec.describe 'Managed customer labels', type: :request do
 
   it 'provisions compatible definitions idempotently and prevents generic deletion' do
     2.times { Umi::Funnel::Configuration.provision!(account) }
-    expect(account.labels.count).to eq(24)
+    titles = account.labels.pluck(:title)
+    expect(titles.size).to eq(25)
+    expect(titles).to include('recruitment')
     expect(account.custom_attribute_definitions.where(attribute_model: :contact_attribute).count).to eq(10)
     expect(account.custom_attribute_definitions.find_by!(attribute_key: 'umi_model').attribute_values).to eq(%w[unknown yes no])
     expect(account.custom_attribute_definitions.find_by!(attribute_key: 'umi_barter_history').attribute_display_type).to eq('checkbox')
