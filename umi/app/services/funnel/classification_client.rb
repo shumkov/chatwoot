@@ -31,9 +31,10 @@ class Umi::Funnel::ClassificationClient
     colour, material, styling or delivery showing purchase consideration. Message count is not a qualification rule.
     Greetings, price-only questions and a phone number alone are engagement, not qualification. Support-only and
     collaboration enquiries are not_sales. Never infer intent from appearance, identity or presumed wealth.
-    For job applications or enquiries about working at UMI, hiring, vacancies or careers, set status to not_sales
-    and add the recruitment topic. Include informal "about work" enquiries, story replies and shared job posts
-    when the supplied text shows applicant intent. Exclude agencies selling recruitment services from this topic.
+    Add the recruitment topic for job applications or enquiries about working at UMI, hiring, vacancies or careers.
+    Include informal "about work" enquiries, story replies and shared job posts when the supplied text shows applicant intent.
+    If the conversation is only a job enquiry, set not_sales. The recruitment topic may coexist with a sales status.
+    Agency pitches for recruitment services are not_sales without the recruitment topic.
     Never infer a customer role from a job enquiry.
     Basic shopping enquiries about price, stock, location, delivery time or policy and staff answers alone remain engaged.
     Qualification needs a concrete buying step or customer participation in substantive consultation beyond that basic fact.
