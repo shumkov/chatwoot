@@ -5,8 +5,9 @@ require 'ruby_llm'
 class Umi::Funnel::ClassificationClient
   STATUSES = %w[engaged qualified not_sales uncertain].freeze
   TOPICS = %w[intent-size-advice intent-color-advice intent-product-details intent-ready-to-order
-              support-order-tracking support-exchange support-refund support-complaint support-after-sales support-special-request].freeze
-  VERSION = '5'
+              support-order-tracking support-exchange support-refund support-complaint support-after-sales support-special-request
+              recruitment].freeze
+  VERSION = '6'
   ROLES = %w[umi_influencer umi_wholesale].freeze
   EVIDENCE = { type: 'array', items: { type: 'integer' }, minItems: 1 }.freeze
   SCHEMA = {
@@ -28,8 +29,12 @@ class Umi::Funnel::ClassificationClient
     Qualify a concrete buying step: reserve identified items, arrange a fitting/pickup, request an order/payment link,
     or provide details to progress that purchase. Also qualify substantive reciprocal consultation about size, fit,
     colour, material, styling or delivery showing purchase consideration. Message count is not a qualification rule.
-    Greetings, price-only questions and a phone number alone are engagement, not qualification. Support-only,
-    recruitment and collaboration are not_sales. Never infer intent from appearance, identity or presumed wealth.
+    Greetings, price-only questions and a phone number alone are engagement, not qualification. Support-only and
+    collaboration enquiries are not_sales. Never infer intent from appearance, identity or presumed wealth.
+    For job applications or enquiries about working at UMI, hiring, vacancies or careers, set status to not_sales
+    and add the recruitment topic. Include informal "about work" enquiries, story replies and shared job posts
+    when the supplied text shows applicant intent. Exclude agencies selling recruitment services from this topic.
+    Never infer a customer role from a job enquiry.
     Basic shopping enquiries about price, stock, location, delivery time or policy and staff answers alone remain engaged.
     Qualification needs a concrete buying step or customer participation in substantive consultation beyond that basic fact.
     Substantive consultation includes a customer evaluating a specific item or proposed alternative against their own fit

@@ -212,6 +212,10 @@ Initial allowlist reuses the established label names:
 - `support-refund`: return/refund request.
 - `support-complaint`: an explicit service/product complaint.
 - `support-after-sales`: another identifiable post-purchase service request.
+- `recruitment`: job applications and enquiries about working at UMI, including
+  story replies and shared vacancies when the text shows applicant intent.
+  These enquiries are `not_sales` and do not imply a customer role. Exclude
+  agency pitches for recruiting services from this topic.
 
 These labels mean topics observed in this conversation, not mutually exclusive
 current stages or payment facts. Add supported labels; do not automatically
@@ -221,9 +225,8 @@ input; genuinely new incoming evidence may justify it again.
 
 Provision missing allowlisted labels idempotently in the configured account.
 No wholesale taxonomy cleanup or new nested labels. Do not infer `spam`,
-`recruitment`, `source-paid-ads`, waiting-for-payment or waiting-for-reply
-labels through this classifier. Non-sales reasons can identify collaboration or
-recruitment without introducing another label dimension. Existing status
+`source-paid-ads`, waiting-for-payment or waiting-for-reply labels through
+this classifier. Non-sales reasons can identify collaboration. Existing status
 projection continues to own `lead-qualified` / `lead-converted`.
 
 ### Human correction
