@@ -14,8 +14,11 @@ RSpec.describe Umi::Funnel::ClassificationClient do
     original_key = RubyLLM.config.openai_api_key
     request = stub_request(:post, 'https://proxy.example.test/v1/chat/completions').with do |http|
       body = JSON.parse(http.body)
+      properties = body.dig('response_format', 'json_schema', 'schema', 'properties')
+      expect(properties.dig('topics', 'items', 'properties', 'label', 'enum')).to include('recruitment')
+      expect(properties.dig('roles', 'items', 'properties', 'role', 'enum')).not_to include('recruitment')
       %w[topics roles].each do |field|
-        evidence = body.dig('response_format', 'json_schema', 'schema', 'properties', field, 'items', 'properties', 'evidence_message_ids')
+        evidence = properties.dig(field, 'items', 'properties', 'evidence_message_ids')
         expect(evidence).to include('type' => 'array', 'minItems' => 1)
         expect(evidence).not_to have_key('uniqueItems')
       end

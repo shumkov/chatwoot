@@ -31,9 +31,7 @@ class Umi::Funnel::Configuration
     )
     account.with_lock do
       definitions.each { |key, (type, values)| provision_customer_definition!(account, key, type, values) }
-      (PROTECTED_LABELS + %w[intent-size-advice intent-color-advice intent-product-details intent-ready-to-order
-                             support-order-tracking support-exchange support-refund support-complaint
-                             support-after-sales support-special-request spam]).each do |title|
+      (PROTECTED_LABELS + Umi::Funnel::ClassificationClient::TOPICS + ['spam']).each do |title|
         account.labels.find_or_create_by!(title: title) do |label|
           label.color = '#64748b'
           label.show_on_sidebar = true

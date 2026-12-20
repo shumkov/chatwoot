@@ -111,9 +111,10 @@ initial FB/Instagram pilot to these existing customer channels:
 This is an approved configuration change. **Activation requires channel-representation
 QA, deployment and runtime readback**; current delivery status belongs in the linked
 infra readiness record. This specification is not an activation receipt. Retain
-release19, `gpt-6-sol`, provider-default reasoning, the accepted configuration
-digest `172465d8b3d471802719e86548f0eba2045e39a2094cf3d494881f980ce77aac`,
+release19, `gpt-6-sol`, provider-default reasoning,
 and the existing automatic-activation boundary `2026-09-30T08:16:26Z`.
+Classifier v6 requires a newly accepted configuration digest recorded in the
+infra readiness record.
 Do not move that boundary or replay historical conversations when widening the
 inbox allowlist. Other inboxes remain excluded unless separately approved.
 
@@ -212,6 +213,11 @@ Initial allowlist reuses the established label names:
 - `support-refund`: return/refund request.
 - `support-complaint`: an explicit service/product complaint.
 - `support-after-sales`: another identifiable post-purchase service request.
+- `recruitment`: job applications and enquiries about working at UMI, including
+  story replies and shared vacancies when the text shows applicant intent.
+  Job enquiries alone are `not_sales` and imply no customer role. In mixed
+  conversations, assess sales intent separately and keep the topic. Agency
+  pitches for recruiting services are `not_sales` without this topic.
 
 These labels mean topics observed in this conversation, not mutually exclusive
 current stages or payment facts. Add supported labels; do not automatically
@@ -221,9 +227,8 @@ input; genuinely new incoming evidence may justify it again.
 
 Provision missing allowlisted labels idempotently in the configured account.
 No wholesale taxonomy cleanup or new nested labels. Do not infer `spam`,
-`recruitment`, `source-paid-ads`, waiting-for-payment or waiting-for-reply
-labels through this classifier. Non-sales reasons can identify collaboration or
-recruitment without introducing another label dimension. Existing status
+`source-paid-ads`, waiting-for-payment or waiting-for-reply labels through
+this classifier. Non-sales reasons can identify collaboration. Existing status
 projection continues to own `lead-qualified` / `lead-converted`.
 
 ### Human correction

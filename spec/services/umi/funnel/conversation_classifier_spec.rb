@@ -55,6 +55,31 @@ RSpec.describe 'Automatic conversation classification' do # rubocop:disable RSpe
     expect(client).to have_received(:classify).once
   end
 
+  it 'provisions recruitment as a conversation label without a customer role' do
+    Umi::Funnel::Configuration.provision_customer_context!(account)
+
+    expect(account.labels.pluck(:title)).to include('recruitment')
+    expect(Umi::Funnel::Configuration::ROLES.values).not_to include('recruitment')
+  end
+
+  it 'labels an organic vacancy enquiry as recruitment without assigning customer roles or creating conversions' do
+    enquiry = create(:message, conversation: conversation, account: account, message_type: :incoming,
+                               content: 'Are you hiring? How can I apply?', created_at: 1.minute.ago)
+    result = { 'status' => 'not_sales', 'topics' => [{ 'label' => 'recruitment', 'evidence_message_ids' => [enquiry.id] }],
+               'roles' => [], 'reason' => 'Job application enquiry', 'evidence_message_ids' => [enquiry.id] }
+    client = instance_double(Umi::Funnel::ClassificationClient, classify: result)
+    allow(Umi::Funnel::ClassificationClient).to receive(:new).and_return(client)
+    with_modified_env UMI_FUNNEL_CLASSIFIER_MODE: 'auto', UMI_CUSTOMER_CONTEXT_ACCOUNT_IDS: account.id.to_s do
+      Umi::Funnel::ConversationClassifier.new(conversation).perform
+    end
+
+    expect(conversation.reload.custom_attributes['umi_sales_status']).to eq('not_sales')
+    expect(conversation.label_list).to include('recruitment')
+    expect(conversation.contact.reload.custom_attributes.slice(*Umi::Funnel::Configuration::ROLES.keys)).to be_empty
+    expect(conversation.contact.additional_attributes.dig('umi_klaviyo_sync', 'roles')).to be_nil
+    expect(Umi::ConversionDelivery.count).to eq(0)
+  end
+
   it 'does not apply a stale answer when a new incoming message has not reached the event recorder yet' do
     Umi::Funnel::EventRecorder.capture_message(message)
     allow(Umi::Funnel::EventRecorder).to receive(:capture_message).and_wrap_original do |original, candidate|
@@ -574,7 +599,7 @@ RSpec.describe 'Automatic conversation classification' do # rubocop:disable RSpe
     expect(Umi::ConversationEvent.where(event_type: 'classification_evaluated').sole.payload['outcome']).to eq('configuration_unaccepted')
   end
 
-  %w[umi_vip umi_high_value].each do |role|
+  %w[umi_vip umi_high_value recruitment].each do |role|
     it "rejects forbidden AI #{role} proposals without local mutation" do
       message
       decision['roles'] = [{ 'role' => role, 'evidence_message_ids' => [message.id] }]
