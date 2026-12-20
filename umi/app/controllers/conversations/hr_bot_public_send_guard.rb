@@ -24,6 +24,28 @@ module Umi::Conversations::HrBotPublicSendGuard
     applies?(builder_user) && Umi::Conversations::BridgePublicSendGuard.public?(private_flag) && conversation.label_list.exclude?('recruitment')
   end
 
+  module RecruitmentLabel
+    extend ActiveSupport::Concern
+
+    included do
+      validate :prevent_hr_bot_self_grant
+    end
+
+    private
+
+    def prevent_hr_bot_self_grant
+      return unless Umi::Conversations::HrBotPublicSendGuard.applies?
+
+      # The tagger matches names case-insensitively and reparses the comma-joined cache on reload.
+      # A quoted label containing a comma can become two labels in that cache.
+      cached_labels = ActsAsTaggableOn.default_parser.new(label_list).parse
+      return unless (label_list | cached_labels).any? { |label| label.casecmp?('recruitment') }
+      return if tags_on(:labels).exists?(name: 'recruitment')
+
+      errors.add(:base, 'The HR bot cannot add the recruitment label.')
+    end
+  end
+
   module Builder
     def perform
       if Umi::Conversations::HrBotPublicSendGuard.refused?(@conversation, private_flag: @private, builder_user: @user)

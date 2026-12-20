@@ -10,6 +10,7 @@ RSpec.describe 'HR bot public send guard', type: :request do
   let(:bridge) { create(:user, account: account, role: :administrator) }
   let(:conversation) { create(:conversation, account: account, inbox: inbox) }
   let(:conversations_path) { "/api/v1/accounts/#{account.id}/conversations" }
+  let(:labels_path) { "#{conversations_path}/#{conversation.display_id}/labels" }
   let(:messages_path) { "#{conversations_path}/#{conversation.display_id}/messages" }
   let(:headers) { { 'api_access_token' => hr_bot.access_token.token } }
   let(:failed) do
@@ -31,6 +32,53 @@ RSpec.describe 'HR bot public send guard', type: :request do
 
     expect(response).to have_http_status(:ok)
     expect(conversation.messages.outgoing.sole).to have_attributes(private: false, sender: hr_bot)
+  end
+
+  it 'allows the bot to keep or remove recruitment but never add it through the labels API', :aggregate_failures do
+    create(:inbox_member, inbox: inbox, user: operator)
+    post labels_path, params: { labels: ['recruitment'] }, headers: operator.create_new_auth_token, as: :json
+    expect(response).to have_http_status(:ok)
+
+    post labels_path, params: { labels: %w[recruitment other] }, headers: headers, as: :json
+    expect(response).to have_http_status(:ok)
+    expect(conversation.reload.label_list).to contain_exactly('recruitment', 'other')
+    post labels_path, params: { labels: ['other'] }, headers: headers, as: :json
+    expect(response).to have_http_status(:ok)
+    expect(conversation.reload.label_list).to eq(['other'])
+
+    ['recruitment', 'Recruitment', '"other,recruitment"'].each do |label|
+      post labels_path, params: { labels: [label] }, headers: headers, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(conversation.reload.label_list).to eq(['other'])
+      expect(conversation.tags_on(:labels).pluck(:name)).to eq(['other'])
+    end
+    post messages_path, params: { content: 'Hello' }, headers: headers, as: :json
+    expect(response).to have_http_status(:forbidden)
+  end
+
+  it 'rejects recruitment in the bulk job even when customer context assigns the label list directly' do
+    params = { type: 'Conversation', ids: [conversation.display_id], labels: { add: ['recruitment'] } }
+    with_modified_env UMI_CUSTOMER_CONTEXT_ACCOUNT_IDS: account.id.to_s do
+      expect { BulkActionsJob.perform_now(account: account, user: hr_bot, params: params) }
+        .to raise_error(ActiveRecord::RecordInvalid, /recruitment/)
+    end
+    expect(conversation.reload.label_list).to be_empty
+  end
+
+  it 'prevents a personal macro from granting recruitment and then sending a public reply' do
+    actions = [
+      { 'action_name' => 'add_label', 'action_params' => ['recruitment'] },
+      { 'action_name' => 'send_message', 'action_params' => ['Hello'] }
+    ]
+    macro = create(:macro, account: account, created_by: hr_bot, visibility: :personal, actions: actions)
+    perform_enqueued_jobs(only: MacrosExecutionJob) do
+      post "/api/v1/accounts/#{account.id}/macros/#{macro.id}/execute",
+           params: { conversation_ids: [conversation.display_id] }, headers: headers, as: :json
+    end
+    expect(response).to have_http_status(:ok)
+    expect(MacrosExecutionJob).to have_been_performed
+    expect(conversation.reload.label_list).to be_empty
+    expect(conversation.messages.outgoing).to be_empty
   end
 
   it 'refuses a signed-in HR bot once the recruitment label is removed' do
