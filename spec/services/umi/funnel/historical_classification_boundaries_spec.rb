@@ -78,7 +78,7 @@ RSpec.describe 'Historical classification boundaries' do # rubocop:disable RSpec
                              content: 'Please reserve another dress for tomorrow', created_at: 1.minute.ago)
     Umi::Funnel::EventRecorder.capture_message(fresh)
     decision = { 'status' => 'qualified', 'topics' => [], 'roles' => [], 'reason' => 'New reservation',
-                 'evidence_message_ids' => [fresh.id] }
+                 'evidence_message_ids' => [fresh.id], 'collaboration_offer' => '' }
     client = instance_double(Umi::Funnel::ClassificationClient, classify: decision)
     allow(Umi::Funnel::ClassificationClient).to receive(:new).and_return(client)
     with_modified_env UMI_FUNNEL_CLASSIFIER_AUTO_STARTED_AT: 1.day.ago.utc.iso8601,

@@ -12,7 +12,7 @@ RSpec.describe 'Automatic conversation classification' do # rubocop:disable RSpe
   let(:decision) do
     { 'status' => 'qualified', 'topics' => [{ 'label' => 'intent-ready-to-order', 'evidence_message_ids' => [message.id] }],
       'roles' => [], 'reason' => 'Requested a fitting reservation',
-      'evidence_message_ids' => [message.id] }
+      'evidence_message_ids' => [message.id], 'collaboration_offer' => '' }
   end
 
   around do |example|
@@ -66,7 +66,7 @@ RSpec.describe 'Automatic conversation classification' do # rubocop:disable RSpe
     enquiry = create(:message, conversation: conversation, account: account, message_type: :incoming,
                                content: 'Are you hiring? How can I apply?', created_at: 1.minute.ago)
     result = { 'status' => 'not_sales', 'topics' => [{ 'label' => 'recruitment', 'evidence_message_ids' => [enquiry.id] }],
-               'roles' => [], 'reason' => 'Job application enquiry', 'evidence_message_ids' => [enquiry.id] }
+               'roles' => [], 'reason' => 'Job application enquiry', 'evidence_message_ids' => [enquiry.id], 'collaboration_offer' => '' }
     client = instance_double(Umi::Funnel::ClassificationClient, classify: result)
     allow(Umi::Funnel::ClassificationClient).to receive(:new).and_return(client)
     with_modified_env UMI_FUNNEL_CLASSIFIER_MODE: 'auto', UMI_CUSTOMER_CONTEXT_ACCOUNT_IDS: account.id.to_s do
@@ -107,7 +107,8 @@ RSpec.describe 'Automatic conversation classification' do # rubocop:disable RSpe
     end
     let(:collaboration_decision) do
       { 'status' => 'not_sales', 'topics' => [{ 'label' => 'collaboration_request', 'evidence_message_ids' => [pitch.id] }],
-        'roles' => [], 'reason' => 'Gifted content proposal', 'evidence_message_ids' => [pitch.id] }
+        'roles' => [], 'reason' => 'Gifted content proposal', 'evidence_message_ids' => [pitch.id],
+        'collaboration_offer' => "Offers a video\n in exchange for a gifted dress." }
     end
 
     before do
@@ -126,15 +127,57 @@ RSpec.describe 'Automatic conversation classification' do # rubocop:disable RSpe
       end
 
       expect(conversation.reload.custom_attributes['umi_sales_status']).to eq('not_sales')
+      expect(conversation.custom_attributes['umi_collaboration_offer']).to eq('Offers a video in exchange for a gifted dress.')
       expect(conversation.label_list).to include('collaboration_request')
       expect(conversation.messages.template.sole.sender).to eq(bridge)
-      expect(Umi::ConversationEvent.where(event_type: 'classification_evaluated').sole.payload).to include('policy_version' => '7')
+      expect(Umi::ConversationEvent.where(event_type: 'classification_evaluated').sole.payload).to include('policy_version' => '8')
+    end
+
+    it 'still classifies a pitch with an unsafe offer without retaining the raw summary' do
+      collaboration_decision['collaboration_offer'] = 'Offers a video for THB 1200.'
+      client = instance_double(Umi::Funnel::ClassificationClient, classify: collaboration_decision)
+      allow(Umi::Funnel::ClassificationClient).to receive(:new).and_return(client)
+      with_modified_env UMI_FUNNEL_CLASSIFIER_MODE: 'auto', UMI_COMMERCE_BRIDGE_USER_ID: bridge.id.to_s do
+        Umi::Funnel::ConversationClassifier.new(conversation).perform
+      end
+
+      expect(conversation.reload.label_list).to include('collaboration_request')
+      expect(conversation.custom_attributes).not_to have_key('umi_collaboration_offer')
+      expect(Umi::ConversationEvent.where(event_type: 'classification_evaluated').sole.payload.dig('decision', 'collaboration_offer')).to eq('')
+    end
+
+    it 'preserves an existing summary when a later classification suggests a different clean summary' do
+      conversation.update!(custom_attributes: { 'umi_collaboration_offer' => 'Offers a styling shoot.' })
+      client = instance_double(Umi::Funnel::ClassificationClient, classify: collaboration_decision)
+      allow(Umi::Funnel::ClassificationClient).to receive(:new).and_return(client)
+      with_modified_env UMI_FUNNEL_CLASSIFIER_MODE: 'auto', UMI_COMMERCE_BRIDGE_USER_ID: bridge.id.to_s do
+        Umi::Funnel::ConversationClassifier.new(conversation).perform
+      end
+
+      expect(conversation.reload.custom_attributes['umi_collaboration_offer']).to eq('Offers a styling shoot.')
+    end
+
+    it 'does not write an offer when the contact is redacted during inference' do
+      client = instance_double(Umi::Funnel::ClassificationClient)
+      allow(Umi::Funnel::ClassificationClient).to receive(:new).and_return(client)
+      collaboration_decision
+      allow(client).to receive(:classify) do
+        conversation.contact.update!(additional_attributes: { 'umi_profile_redacted' => true })
+        collaboration_decision
+      end
+      with_modified_env UMI_FUNNEL_CLASSIFIER_MODE: 'auto' do
+        Umi::Funnel::ConversationClassifier.new(conversation).perform
+      end
+
+      expect(client).to have_received(:classify).once
+      expect(conversation.reload.custom_attributes).not_to have_key('umi_collaboration_offer')
     end
 
     it 'keeps a creator who asks for a fitting in the sales flow without sending a template' do
       message.update!(content: 'Can I book a fitting for this dress? I also make outfit videos and would love to collaborate.')
       Umi::Funnel::EventRecorder.capture_message(message)
       decision.fetch('topics') << { 'label' => 'collaboration_request', 'evidence_message_ids' => [message.id] }
+      decision['collaboration_offer'] = 'Offers to make an outfit video.'
       allow(Umi::Funnel::ClassificationClient).to receive(:new).and_return(instance_double(Umi::Funnel::ClassificationClient, classify: decision))
       with_modified_env UMI_FUNNEL_CLASSIFIER_MODE: 'auto', UMI_COMMERCE_BRIDGE_USER_ID: bridge.id.to_s do
         Umi::Funnel::ConversationClassifier.new(conversation).perform
@@ -143,6 +186,7 @@ RSpec.describe 'Automatic conversation classification' do # rubocop:disable RSpe
       expect(conversation.reload.custom_attributes['umi_sales_status']).to eq('qualified')
       expect(conversation.label_list).to include('intent-ready-to-order')
       expect(conversation.label_list).not_to include('collaboration_request')
+      expect(conversation.custom_attributes).not_to have_key('umi_collaboration_offer')
       expect(conversation.messages.template).to be_empty
     end
 
@@ -163,6 +207,7 @@ RSpec.describe 'Automatic conversation classification' do # rubocop:disable RSpe
 
         expect(conversation.reload.custom_attributes['umi_sales_status']).to eq(status)
         expect(conversation.label_list).not_to include('collaboration_request')
+        expect(conversation.custom_attributes).not_to have_key('umi_collaboration_offer')
         expect(conversation.messages.template).to be_empty
         expect(Umi::ConversationEvent.where(event_type: 'classification_evaluated').sole.payload).to include('outcome' => 'applied')
       end
@@ -179,10 +224,107 @@ RSpec.describe 'Automatic conversation classification' do # rubocop:disable RSpe
         end
 
         expect(conversation.reload.label_list).to eq([label])
+        expect(conversation.custom_attributes).not_to have_key('umi_collaboration_offer')
         expect(conversation.messages.template).to be_empty
         expect(Umi::ConversationEvent.where(event_type: 'classification_evaluated').sole.payload).to include('outcome' => 'applied')
       end
     end
+  end
+
+  describe '.summarize_collaboration_offers' do
+    let(:client) { instance_double(Umi::Funnel::ClassificationClient) }
+    let(:offer_decision) do
+      { 'status' => 'not_sales', 'topics' => [{ 'label' => 'collaboration_request', 'evidence_message_ids' => [message.id] }],
+        'roles' => [{ 'role' => 'umi_influencer', 'evidence_message_ids' => [message.id] }], 'reason' => 'Creator pitch',
+        'evidence_message_ids' => [message.id], 'collaboration_offer' => 'Offers a video for a gifted dress.' }
+    end
+
+    before do
+      conversation.update!(label_list: %w[collaboration-pending keep-me], custom_attributes: { 'unrelated' => 'keep' })
+      message.update!(content: 'Can I make a video in exchange for a gifted dress?')
+      allow(Umi::Funnel::ClassificationClient).to receive(:new).and_return(client)
+      allow(client).to receive(:classify).and_return(offer_decision)
+    end
+
+    it 'previews a screened summary without altering the conversation' do
+      summaries = nil
+      expect do
+        summaries = Umi::Funnel::ConversationClassifier.summarize_collaboration_offers
+      end.not_to(change { conversation.reload.attributes })
+      expect(summaries).to eq(conversation.id => 'Offers a video for a gifted dress.')
+      expect(client).to have_received(:classify).once
+    end
+
+    %i[open pending snoozed].each do |status|
+      it "fills only the empty marker for a #{status} queue entry" do
+        conversation.update!(status: status)
+        attrs = conversation.reload.attributes
+        expect do
+          Umi::Funnel::ConversationClassifier.summarize_collaboration_offers(write: true)
+        end.to change { conversation.reload.custom_attributes['umi_collaboration_offer'] }.from(nil).to('Offers a video for a gifted dress.')
+        expect(conversation.attributes.except('custom_attributes')).to eq(attrs.except('custom_attributes'))
+        expect(conversation.custom_attributes['unrelated']).to eq('keep')
+        expect(conversation.label_list).to contain_exactly('collaboration-pending', 'keep-me')
+        expect(conversation.messages).to contain_exactly(message)
+        expect(conversation.contact.reload.custom_attributes).not_to have_key('umi_influencer')
+        expect(Umi::ConversationEvent.where(event_type: %w[classification_evaluated classification_changed])).to be_empty
+      end
+    end
+
+    it 'skips resolved, redacted, mixed, unlabeled and already summarized entries before inference' do
+      conversation.update!(status: :resolved)
+      Umi::Funnel::ConversationClassifier.summarize_collaboration_offers(write: true)
+      conversation.update!(status: :open)
+      conversation.contact.update!(additional_attributes: { 'umi_profile_redacted' => true })
+      Umi::Funnel::ConversationClassifier.summarize_collaboration_offers(write: true)
+      conversation.contact.update!(additional_attributes: {})
+      conversation.update!(label_list: %w[collaboration-pending support-refund])
+      Umi::Funnel::ConversationClassifier.summarize_collaboration_offers(write: true)
+      conversation.update!(label_list: %w[keep-me])
+      Umi::Funnel::ConversationClassifier.summarize_collaboration_offers(write: true)
+      conversation.update!(label_list: %w[collaboration-pending], custom_attributes: { 'umi_collaboration_offer' => 'Existing offer.' })
+      Umi::Funnel::ConversationClassifier.summarize_collaboration_offers(write: true)
+
+      expect(client).not_to have_received(:classify)
+      expect(conversation.reload.custom_attributes['umi_collaboration_offer']).to eq('Existing offer.')
+    end
+
+    it 'discards a result when the queue entry changes during inference' do
+      allow(client).to receive(:classify) do
+        conversation.update!(label_list: %w[keep-me])
+        offer_decision
+      end
+
+      Umi::Funnel::ConversationClassifier.summarize_collaboration_offers(write: true)
+
+      expect(conversation.reload.custom_attributes).not_to have_key('umi_collaboration_offer')
+    end
+
+    it 'preserves a marker filled while inference was running' do
+      allow(client).to receive(:classify) do
+        conversation.update!(custom_attributes: conversation.custom_attributes.merge('umi_collaboration_offer' => 'Offers a styling shoot.'))
+        offer_decision
+      end
+
+      expect(Umi::Funnel::ConversationClassifier.summarize_collaboration_offers(write: true)).to eq({})
+      expect(conversation.reload.custom_attributes['umi_collaboration_offer']).to eq('Offers a styling shoot.')
+    end
+
+    it 'ignores a new support topic and declines to fill the marker' do
+      offer_decision.fetch('topics') << { 'label' => 'support-refund', 'evidence_message_ids' => [message.id] }
+
+      expect(Umi::Funnel::ConversationClassifier.summarize_collaboration_offers(write: true)).to eq({})
+      expect(conversation.reload.custom_attributes).not_to have_key('umi_collaboration_offer')
+      expect(conversation.label_list).to contain_exactly('collaboration-pending', 'keep-me')
+    end
+  end
+
+  it 'clears the existing offer marker when the contact is erased' do
+    conversation.update!(custom_attributes: { 'umi_collaboration_offer' => 'Offers a shoot.', 'unrelated' => 'keep' })
+    Umi::Shopify::CustomerRedactionService.new(conversation.contact).perform
+
+    expect(conversation.reload.custom_attributes).to eq('unrelated' => 'keep')
+    expect(conversation.contact.reload.additional_attributes['umi_profile_redacted']).to be(true)
   end
 
   it 'rejects evidence made private while inference was running' do

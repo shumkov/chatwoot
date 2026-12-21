@@ -56,6 +56,10 @@ class Umi::Funnel::ConversationClassifier
     candidates.sort_by(&:last).first(100).each { |entry| Umi::Funnel::ClassificationJob.perform_later(entry.first) }
   end
 
+  def self.summarize_collaboration_offers(label: Umi::Funnel::OperatorQueue::COLLABORATION_LABEL, write: false)
+    Umi::Funnel::CollaborationOffer.backfill(label: label, write: write)
+  end
+
   def initialize(conversation)
     @conversation = conversation
   end
@@ -89,11 +93,12 @@ class Umi::Funnel::ConversationClassifier
     @input_bytes = Umi::Funnel::ClassificationClient.request_bytes(@input)
     @reason_code = Umi::Funnel::ClassificationClient.uncertainty(@input, @configuration)
     decision = if @reason_code
-                 { 'status' => 'uncertain', 'topics' => [], 'roles' => [], 'reason' => @reason_code.humanize, 'evidence_message_ids' => [] }
+                 { 'status' => 'uncertain', 'topics' => [], 'roles' => [], 'reason' => @reason_code.humanize,
+                   'evidence_message_ids' => [], 'collaboration_offer' => '' }
                else
                  Umi::Funnel::ClassificationClient.new.classify(@input)
                end
-    Umi::Funnel::ClassificationClient.validate!(decision, @input)
+    decision = Umi::Funnel::ClassificationClient.validate!(decision, @input)
     @reason_code ||= 'model_uncertain' if decision['status'] == 'uncertain'
     finish(decision)
   rescue StandardError => e
@@ -214,9 +219,9 @@ class Umi::Funnel::ConversationClassifier
     topics = decision.fetch('topics').select { |topic| Umi::Funnel::TopicCorrection.permitted?(topic, @input) }.pluck('label')
     if topics.include?('collaboration_request')
       observed_topics = @conversation.label_list + decision.fetch('topics').pluck('label')
-      sales_or_support = observed_topics.any? { |label| label.start_with?('intent-', 'support-') }
-      topics.delete('collaboration_request') if current_status != 'not_sales' || sales_or_support
+      topics.delete('collaboration_request') if current_status != 'not_sales' || Umi::Funnel::CollaborationOffer.mixed_topics?(observed_topics)
     end
+    Umi::Funnel::CollaborationOffer.fill!(@conversation, decision.fetch('collaboration_offer')) if topics.include?('collaboration_request')
     topics.each { |title| @conversation.account.labels.find_or_create_by!(title: title) }
     @conversation.update!(label_list: (@conversation.label_list + topics).uniq)
     roles = decision.fetch('roles').to_h { |role| [role.fetch('role'), 'yes'] }

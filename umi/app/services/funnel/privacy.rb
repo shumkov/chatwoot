@@ -21,6 +21,7 @@ class Umi::Funnel::Privacy
   def self.redact_customer_context!(contact)
     contact.conversations.order(:id).each do |conversation|
       conversation.with_lock do
+        Umi::Funnel::CollaborationOffer.clear!(conversation)
         owner = conversation.additional_attributes[Umi::Funnel::CustomerProjection::KEY]
         if owner && owner['contact_id'] == contact.id
           conversation.label_list -= Array(owner['labels'])
