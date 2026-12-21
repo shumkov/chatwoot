@@ -6,8 +6,8 @@ class Umi::Funnel::ClassificationClient
   STATUSES = %w[engaged qualified not_sales uncertain].freeze
   TOPICS = %w[intent-size-advice intent-color-advice intent-product-details intent-ready-to-order
               support-order-tracking support-exchange support-refund support-complaint support-after-sales support-special-request
-              recruitment].freeze
-  VERSION = '6'
+              recruitment collaboration_request].freeze
+  VERSION = '7'
   ROLES = %w[umi_influencer umi_wholesale].freeze
   EVIDENCE = { type: 'array', items: { type: 'integer' }, minItems: 1 }.freeze
   SCHEMA = {
@@ -30,7 +30,12 @@ class Umi::Funnel::ClassificationClient
     or provide details to progress that purchase. Also qualify substantive reciprocal consultation about size, fit,
     colour, material, styling or delivery showing purchase consideration. Message count is not a qualification rule.
     Greetings, price-only questions and a phone number alone are engagement, not qualification. Support-only and
-    collaboration enquiries are not_sales. Never infer intent from appearance, identity or presumed wealth.
+    pure collaboration enquiries are not_sales. Never infer intent from appearance, identity or presumed wealth.
+    Add collaboration_request only for pure collaboration pitches: creator barter, gifting, modelling, photoshoots,
+    UGC, PR, event partnerships, or wholesale or stockist proposals. Set not_sales for these pitches.
+    If the customer is also shopping or asking about sizing, stock, a fitting, an order or a return, assess the buying
+    or support request normally and include its intent or support topics. Do not add collaboration_request in mixed chats.
+    An influencer or wholesale role, a bare story mention, or a personal discount request alone is not a collaboration pitch.
     Add the recruitment topic for job applications or enquiries about working at UMI, hiring, vacancies or careers.
     Include informal "about work" enquiries, story replies and shared job posts when the supplied text shows applicant intent.
     If the conversation is only a job enquiry, set not_sales. The recruitment topic may coexist with a sales status.

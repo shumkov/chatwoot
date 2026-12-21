@@ -211,6 +211,10 @@ class Umi::Funnel::ConversationClassifier
                                                             'input_message_id' => @watermark }).perform
     end
     topics = decision.fetch('topics').select { |topic| Umi::Funnel::TopicCorrection.permitted?(topic, @input) }.pluck('label')
+    if topics.include?('collaboration_request') &&
+       (decision['status'] != 'not_sales' || decision.fetch('topics').any? { |topic| topic.fetch('label').start_with?('intent-', 'support-') })
+      topics.delete('collaboration_request')
+    end
     topics.each { |title| @conversation.account.labels.find_or_create_by!(title: title) }
     @conversation.update!(label_list: (@conversation.label_list + topics).uniq)
     roles = decision.fetch('roles').to_h { |role| [role.fetch('role'), 'yes'] }
@@ -219,6 +223,9 @@ class Umi::Funnel::ConversationClassifier
     changes = []
     changes << "Sales status: #{previous_status} → #{current_status}." if previous_status != current_status
     added = topics - previous_topics
+    if added.include?('collaboration_request') && decision['status'] == 'not_sales' && %w[unevaluated not_sales].include?(previous_status)
+      Umi::CustomerAcknowledgement.acknowledge_collaboration(incoming_messages.find(@watermark))
+    end
     changes << "Topics added: #{added.join(', ')}." if added.any?
     contact.custom_attributes.slice(*Umi::Funnel::Configuration::ROLES.keys).each do |key, value|
       if previous_roles[key] != value

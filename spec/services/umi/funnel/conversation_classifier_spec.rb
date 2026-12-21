@@ -99,6 +99,49 @@ RSpec.describe 'Automatic conversation classification' do # rubocop:disable RSpe
     expect(Umi::ConversationEvent.where(event_type: 'classification_evaluated').sole.payload).to include('outcome' => 'stale')
   end
 
+  context 'with the collaboration segment enabled' do
+    let(:bridge) { create(:user, account: account, name: 'UMI', display_name: 'UMI') }
+
+    before do
+      InstallationConfig.create!(name: 'UMI_CUSTOMER_ACKNOWLEDGEMENTS', value: {
+                                   'inbox_ids' => [], 'segments' => {
+                                     'collaboration_request' => { 'inbox_ids' => [conversation.inbox_id], 'started_at' => 1.hour.ago.utc.iso8601 }
+                                   }
+                                 })
+    end
+
+    it 'applies a pure gifted-content pitch and sends the segment template from the bridge user' do
+      pitch = create(:message, conversation: conversation, account: account, content: 'Can I make a video in exchange for a gifted dress?',
+                               created_at: 1.minute.ago)
+      result = { 'status' => 'not_sales', 'topics' => [{ 'label' => 'collaboration_request', 'evidence_message_ids' => [pitch.id] }],
+                 'roles' => [], 'reason' => 'Gifted content proposal', 'evidence_message_ids' => [pitch.id] }
+      allow(Umi::Funnel::ClassificationClient).to receive(:new).and_return(instance_double(Umi::Funnel::ClassificationClient, classify: result))
+      with_modified_env UMI_FUNNEL_CLASSIFIER_MODE: 'auto', UMI_COMMERCE_BRIDGE_USER_ID: bridge.id.to_s do
+        Umi::Funnel::ConversationClassifier.new(conversation).perform
+      end
+
+      expect(conversation.reload.custom_attributes['umi_sales_status']).to eq('not_sales')
+      expect(conversation.label_list).to include('collaboration_request')
+      expect(conversation.messages.template.sole.sender).to eq(bridge)
+      expect(Umi::ConversationEvent.where(event_type: 'classification_evaluated').sole.payload).to include('policy_version' => '7')
+    end
+
+    it 'keeps a creator who asks for a fitting in the sales flow without sending a template' do
+      message.update!(content: 'Can I book a fitting for this dress? I also make outfit videos and would love to collaborate.')
+      Umi::Funnel::EventRecorder.capture_message(message)
+      decision.fetch('topics') << { 'label' => 'collaboration_request', 'evidence_message_ids' => [message.id] }
+      allow(Umi::Funnel::ClassificationClient).to receive(:new).and_return(instance_double(Umi::Funnel::ClassificationClient, classify: decision))
+      with_modified_env UMI_FUNNEL_CLASSIFIER_MODE: 'auto', UMI_COMMERCE_BRIDGE_USER_ID: bridge.id.to_s do
+        Umi::Funnel::ConversationClassifier.new(conversation).perform
+      end
+
+      expect(conversation.reload.custom_attributes['umi_sales_status']).to eq('qualified')
+      expect(conversation.label_list).to include('intent-ready-to-order')
+      expect(conversation.label_list).not_to include('collaboration_request')
+      expect(conversation.messages.template).to be_empty
+    end
+  end
+
   it 'rejects evidence made private while inference was running' do
     Umi::Funnel::EventRecorder.capture_message(message)
     other = create(:message, conversation: conversation, account: account, message_type: :incoming, content: 'Thank you', created_at: 45.seconds.ago)
