@@ -78,6 +78,9 @@ RSpec.describe Umi::Funnel::ClassificationClient do
     'name@example.test', 'name＠example.test', '@creator', '+66 (0) 81 234 5678', '081.234.5678',
     '฿1,200', '1 200 THB', '1,200 baht', 'USD 25', 'USD25', '1200THB', '$25', '25 US dollars', 'five hundred baht',
     'fee of 25 per post',
+    'Creator offers 2 Instagram reels for 3,000 plus free outfits', 'for 3k', 'for 5000 and product credit',
+    '500 bath per reel', 'asks 1500B for a story', '2500 per reel', 'asks 1,200 for one TikTok video', '2000 rupees per post',
+    'five hundred bath', '80 bht', 'fifty bucks', '75 rupees',
     '１２３－４５６－７８９０', "example.\u200Bcom"
   ].each do |unsafe|
     it "drops a summary containing #{unsafe.inspect} before it can be persisted" do
@@ -99,7 +102,9 @@ RSpec.describe Umi::Funnel::ClassificationClient do
 
   it 'does not retry a timed-out inference' do
     request = stub_request(:post, 'https://proxy.example.test/v1/chat/completions').to_timeout
-    expect { described_class.new.classify(messages: []) }.to raise_error(StandardError)
+    expect { described_class.new.classify(messages: []) }.to raise_error(Faraday::ConnectionFailed) do |error|
+      expect(error.wrapped_exception).to be_a(Net::OpenTimeout)
+    end
     expect(request).to have_been_requested.once
   end
 

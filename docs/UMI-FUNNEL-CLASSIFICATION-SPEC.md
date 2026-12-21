@@ -244,9 +244,10 @@ projection continues to own `lead-qualified` / `lead-converted`.
 The v8 prompt asks the classifier to describe the proposed work and exchange
 in general terms and omit names, handles, identifiers, addresses, contact
 details, links, currencies and prices. Ruby normalizes whitespace, rejects
-unsafe text including common URL, email, phone and currency formats, then
-caps the result at 120 characters. An unsafe or empty summary leaves the
-marker unset and the validated decision carries an empty summary.
+unsafe text including common URL, email, phone and currency formats and
+numeric amounts without a currency, then caps the result at 120 characters.
+An unsafe or empty summary leaves the marker unset and the validated decision
+carries an empty summary.
 
 Accepted automatic classification fills a blank
 `conversation.custom_attributes["umi_collaboration_offer"]` when the
@@ -260,7 +261,9 @@ bodies to that role.
 Use `Umi::Funnel::ConversationClassifier.summarize_collaboration_offers` to
 preview screened summaries for the `collaboration-pending` label in configured
 funnel accounts and classifier inboxes. It returns a map of internal conversation
-IDs to screened summaries. Eligible conversations are open, pending or snoozed,
+IDs to screened summaries. A timeout or invalid decision returns an
+`{ error: "<exception class>" }` entry for that conversation and the scan
+continues. Eligible conversations are open, pending or snoozed,
 have a blank marker, and have no redaction, sales/support topics or sales status
 beyond `unevaluated` or `not_sales`. Older public incoming messages can support a
 summary through the same classifier and input ceiling. The preview runs sandboxed

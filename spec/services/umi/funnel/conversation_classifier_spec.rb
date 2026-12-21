@@ -317,6 +317,41 @@ RSpec.describe 'Automatic conversation classification' do # rubocop:disable RSpe
       expect(conversation.reload.custom_attributes).not_to have_key('umi_collaboration_offer')
       expect(conversation.label_list).to contain_exactly('collaboration-pending', 'keep-me')
     end
+
+    [
+      Faraday::TimeoutError.new('private provider data'),
+      Faraday::ConnectionFailed.new(Net::OpenTimeout.new('private provider data')),
+      RubyLLM::ServiceUnavailableError.new(Faraday::Env.from(status: 504), 'private provider data')
+    ].each do |timeout|
+      it "reports a #{timeout.class.name} timeout and an invalid decision per entry and still fills a later offer" do
+        invalid = create(:conversation, account: account, inbox: conversation.inbox, label_list: ['collaboration-pending'])
+        later = create(:conversation, account: account, inbox: conversation.inbox, label_list: ['collaboration-pending'])
+        invalid_message = create(:message, :incoming, conversation: invalid, account: account, content: 'Interested in a collaboration.')
+        later_message = create(:message, :incoming, conversation: later, account: account, content: 'I can make a video for a gifted dress.')
+
+        allow(client).to receive(:classify).with(hash_including(input_message_id: message.id)).and_raise(timeout)
+        allow(client).to receive(:classify).with(hash_including(input_message_id: invalid_message.id)).and_return('private invalid response')
+        allow(client).to receive(:classify).with(hash_including(input_message_id: later_message.id)).and_return(
+          offer_decision.merge('topics' => [{ 'label' => 'collaboration_request', 'evidence_message_ids' => [later_message.id] }],
+                               'roles' => [], 'evidence_message_ids' => [later_message.id])
+        )
+
+        results = Umi::Funnel::ConversationClassifier.summarize_collaboration_offers(write: true)
+
+        expect(results).to eq(conversation.id => { error: timeout.class.name },
+                              invalid.id => { error: 'Umi::Funnel::ClassificationClient::InvalidDecision' },
+                              later.id => 'Offers a video for a gifted dress.')
+        expect(conversation.reload.custom_attributes).not_to have_key('umi_collaboration_offer')
+        expect(invalid.reload.custom_attributes).not_to have_key('umi_collaboration_offer')
+        expect(later.reload.custom_attributes['umi_collaboration_offer']).to eq('Offers a video for a gifted dress.')
+      end
+    end
+
+    it 'lets a provider authentication error surface' do
+      allow(client).to receive(:classify).and_raise(RubyLLM::UnauthorizedError, 'Invalid API key')
+
+      expect { Umi::Funnel::ConversationClassifier.summarize_collaboration_offers(write: true) }.to raise_error(RubyLLM::UnauthorizedError)
+    end
   end
 
   it 'clears the existing offer marker when the contact is erased' do

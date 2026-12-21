@@ -6,8 +6,11 @@ class Umi::Funnel::CollaborationOffer
   SAFE_TEXT = %r{\A[A-Za-z0-9 .,!?'&()+:/-]+\z}
   LINK = %r{//|\b(?:https?|ftp|mailto|tel|javascript|data):|\b[a-z0-9-]+\.[a-z]{2,}\b}i
   PHONE = %r{(?:\d[\s().+/-]*){6}\d}
-  CURRENCY = /(?<![a-z])(?:thb|baht|usd|dollars?|eur|euros?|gbp|pounds?|yen|cny|rmb|yuan|jpy|aud|sgd|cad|rub|rubles?)(?![a-z])/i
+  CURRENCY = /
+    (?<![a-z])(?:thb|baht|bath|bht|usd|dollars?|bucks?|eur|euros?|gbp|pounds?|yen|cny|rmb|yuan|jpy|aud|sgd|cad|rub|rubles?|rupees?)(?![a-z])
+  /ix
   PRICE = /\b(?:price|fee|rate|budget|cost|charge)(?: of| is)?[: ]+\d|\b\d[\d.,]* (?:each|per (?:post|video|shoot|hour))\b|\bfor \d[\d.,]*[.!?,)]?\z/i
+  AMOUNT = /\d{3,}|\d[.,]\d{3}|\d\s?[kmb]\b/i
 
   def self.screen(decision)
     topics = decision.fetch('topics').pluck('label')
@@ -15,7 +18,7 @@ class Umi::Funnel::CollaborationOffer
 
     offer = decision.fetch('collaboration_offer').unicode_normalize(:nfkc).tr('’‘“”–—', %q(''""--)).squish
     return unless offer.match?(SAFE_TEXT)
-    return if [LINK, PHONE, CURRENCY, PRICE].any? { |pattern| offer.match?(pattern) }
+    return if [LINK, PHONE, CURRENCY, PRICE, AMOUNT].any? { |pattern| offer.match?(pattern) }
 
     offer[0, 120].rstrip
   end
@@ -43,10 +46,24 @@ class Umi::Funnel::CollaborationOffer
 
     Conversation.where(account_id: Umi::Funnel::Configuration.account_ids, inbox_id: Umi::Funnel::ConversationClassifier.inbox_ids,
                        status: QUEUE_STATUSES).tagged_with([label]).find_each.with_object({}) do |conversation, summaries|
-      offer = new(conversation, label).summarize(write: write)
-      summaries[conversation.id] = offer if offer
+      entry = backfill_entry(conversation, label, write: write)
+      summaries[conversation.id] = entry if entry
     end
   end
+
+  def self.backfill_entry(conversation, label, write:)
+    new(conversation, label).summarize(write: write)
+  rescue Umi::Funnel::ClassificationClient::InvalidDecision, Timeout::Error, Errno::ETIMEDOUT, Faraday::TimeoutError,
+         Faraday::ConnectionFailed, RubyLLM::Error => e
+    case e
+    when Faraday::ConnectionFailed
+      raise unless e.wrapped_exception.is_a?(Timeout::Error)
+    when RubyLLM::Error
+      raise unless [408, 504].include?(e.response&.status)
+    end
+    { error: e.class.name }
+  end
+  private_class_method :backfill_entry
 
   def initialize(conversation, label)
     @conversation = conversation
