@@ -45,13 +45,51 @@ RSpec.describe 'Umi::Funnel::MessageWindow' do
                               standard_expires_at: (latest.created_at + 24.hours).iso8601(6))
   end
 
-  it 'does not let a recovered storage timestamp manufacture a fresh window' do
-    incoming
+  it 'uses the live Instagram incoming time when Meta later recovers an older message' do
+    conversation.update!(additional_attributes: { type: 'instagram_direct_message' })
+    live_at = Time.iso8601('2026-10-30T07:19:42Z')
+    heal_at = Time.iso8601('2026-10-30T08:00:35Z')
+    live = create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming, created_at: live_at)
+    recovered = create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming, created_at: heal_at,
+                                 content_attributes: { umi_recovered: true, external_created_at: '2026-10-30T06:54:34Z' })
+    deadline = live_at + 24.hours
+
+    result = Umi::Funnel::MessageWindow.new(conversation: conversation, as_of: heal_at).perform
+    expect(result).to include(channel_type: 'Channel::FacebookPage', messaging_channel: 'instagram', can_reply: true,
+                              state: 'standard_open', reason: 'within_standard_window', standard_expires_at: deadline.iso8601(6),
+                              native_last_incoming_message_id: recovered.id, native_last_incoming_at: heal_at.iso8601(6),
+                              last_incoming_message_id: live.id, last_incoming_at: live_at.iso8601(6))
+
+    travel_to(deadline) do
+      result = Umi::Funnel::MessageWindow.new(conversation: conversation, as_of: deadline).perform
+      expect(conversation.can_reply?).to be(true)
+      expect(result).to include(can_reply: true, state: 'closed', reason: 'expired')
+    end
+  end
+
+  it 'uses the recovered source time when it is later than the live incoming time' do
+    create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming, created_at: as_of - 3.hours)
+    source_at = as_of - 2.hours
     recovered = create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming, created_at: as_of - 1.hour,
-                                 content_attributes: { umi_recovered: true, external_created_at: (as_of - 2.days).iso8601 })
-    expect(window).to include(can_reply: true, state: 'unknown', reason: 'native_incoming_mismatch',
-                              native_last_incoming_message_id: recovered.id, last_incoming_message_id: incoming.id,
-                              standard_expires_at: as_of.iso8601(6))
+                                 content_attributes: { umi_recovered: true, external_created_at: source_at.iso8601 })
+
+    expect(window).to include(state: 'standard_open', reason: 'within_standard_window', last_incoming_message_id: recovered.id,
+                              last_incoming_at: source_at.iso8601(6), standard_expires_at: (source_at + 24.hours).iso8601(6))
+  end
+
+  it 'uses the external timestamp and expires a window with only recovered incoming' do
+    source_at = as_of - 24.hours
+    recovered = create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming, created_at: as_of - 1.hour,
+                                 content_attributes: { umi_recovered: true, external_created_at: source_at.iso8601 })
+    expect(window).to include(can_reply: true, state: 'closed', reason: 'expired', standard_expires_at: as_of.iso8601(6),
+                              native_last_incoming_message_id: recovered.id, last_incoming_message_id: recovered.id,
+                              last_incoming_at: source_at.iso8601(6))
+  end
+
+  it 'keeps a recovered source time after storage as an unexplained native mismatch' do
+    recovered = create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming, created_at: as_of - 2.hours,
+                                 content_attributes: { umi_recovered: true, external_created_at: (as_of - 1.hour).iso8601 })
+    expect(window).to include(state: 'unknown', reason: 'native_incoming_mismatch', last_incoming_message_id: recovered.id)
   end
 
   [{ deleted: true }, { umi_recovered: true, external_created_at: 'unknown' }].each do |attributes|
