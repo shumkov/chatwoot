@@ -63,6 +63,44 @@ RSpec.describe Umi::CustomerAcknowledgement, '.acknowledge_collaboration' do # r
     end
   end
 
+  it 'uses the earlier Thai pitch when the watermark is a portfolio URL' do
+    create(:message, conversation: conversation, account: account, content: 'ขอร่วมงานค่ะ')
+    portfolio = create(:message, conversation: conversation, account: account, content: 'https://example.test/portfolio')
+    described_class.acknowledge_collaboration(portfolio)
+
+    reply = conversation.messages.template.sole
+    expect(reply.content_attributes.fetch(described_class::MARKER)).to include('locale' => 'th', 'source_message_id' => portfolio.id)
+    expect(reply.content).to eq(described_class::COLLABORATION_COPY.fetch('th'))
+  end
+
+  it 'uses the earlier Russian pitch when the watermark is a portfolio attachment' do
+    create(:message, conversation: conversation, account: account, content: 'Предлагаю съёмку')
+    portfolio = create(:message, :with_attachment, conversation: conversation, account: account, content: nil)
+    described_class.acknowledge_collaboration(portfolio)
+
+    reply = conversation.messages.template.sole
+    expect(reply.content_attributes.fetch(described_class::MARKER)).to include('locale' => 'ru', 'source_message_id' => portfolio.id)
+    expect(reply.content).to eq(described_class::COLLABORATION_COPY.fetch('ru'))
+  end
+
+  it 'prefers the language of the watermark over earlier incoming text' do
+    create(:message, conversation: conversation, account: account, content: 'ขอร่วมงานค่ะ')
+    pitch = create(:message, conversation: conversation, account: account, content: 'Предлагаю съёмку')
+    described_class.acknowledge_collaboration(pitch)
+
+    expect(conversation.messages.template.sole.content_attributes.fetch(described_class::MARKER)).to include('locale' => 'ru')
+  end
+
+  it 'ignores deleted, recovered and private incoming text when looking for a language' do
+    create(:message, conversation: conversation, account: account, content: 'ขอร่วมงานค่ะ', content_attributes: { deleted: true })
+    create(:message, conversation: conversation, account: account, content: 'ขอร่วมงานค่ะ', content_attributes: { umi_recovered: true })
+    create(:message, conversation: conversation, account: account, content: 'ขอร่วมงานค่ะ', private: true)
+    reaction = create(:message, conversation: conversation, account: account, content: '👋')
+    described_class.acknowledge_collaboration(reaction)
+
+    expect(conversation.messages.template.sole.content_attributes.fetch(described_class::MARKER)).to include('locale' => 'en')
+  end
+
   it 'sends once across incoming messages even if the first template is made private' do
     acknowledge
     conversation.messages.template.sole.update!(private: true)

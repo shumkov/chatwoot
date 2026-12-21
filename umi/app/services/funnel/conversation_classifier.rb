@@ -210,20 +210,21 @@ class Umi::Funnel::ConversationClassifier
                                               classifier: { 'model' => @model, 'policy_version' => POLICY_VERSION,
                                                             'input_message_id' => @watermark }).perform
     end
+    current_status = @conversation.custom_attributes['umi_sales_status'] || 'unevaluated'
     topics = decision.fetch('topics').select { |topic| Umi::Funnel::TopicCorrection.permitted?(topic, @input) }.pluck('label')
-    if topics.include?('collaboration_request') &&
-       (decision['status'] != 'not_sales' || decision.fetch('topics').any? { |topic| topic.fetch('label').start_with?('intent-', 'support-') })
-      topics.delete('collaboration_request')
+    if topics.include?('collaboration_request')
+      observed_topics = @conversation.label_list + decision.fetch('topics').pluck('label')
+      sales_or_support = observed_topics.any? { |label| label.start_with?('intent-', 'support-') }
+      topics.delete('collaboration_request') if current_status != 'not_sales' || sales_or_support
     end
     topics.each { |title| @conversation.account.labels.find_or_create_by!(title: title) }
     @conversation.update!(label_list: (@conversation.label_list + topics).uniq)
     roles = decision.fetch('roles').to_h { |role| [role.fetch('role'), 'yes'] }
     Umi::Funnel::CustomerMutation.new(contact, source: 'ai', conversation: @conversation).perform(roles: roles, defer_projection: true) if roles.any?
-    current_status = @conversation.custom_attributes['umi_sales_status'] || 'unevaluated'
     changes = []
     changes << "Sales status: #{previous_status} → #{current_status}." if previous_status != current_status
     added = topics - previous_topics
-    if added.include?('collaboration_request') && decision['status'] == 'not_sales' && %w[unevaluated not_sales].include?(previous_status)
+    if added.include?('collaboration_request') && current_status == 'not_sales' && %w[unevaluated not_sales].include?(previous_status)
       Umi::CustomerAcknowledgement.acknowledge_collaboration(incoming_messages.find(@watermark))
     end
     changes << "Topics added: #{added.join(', ')}." if added.any?

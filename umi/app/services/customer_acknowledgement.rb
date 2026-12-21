@@ -76,12 +76,15 @@ class Umi::CustomerAcknowledgement # rubocop:disable Metrics/ClassLength
   def perform_collaboration
     @conversation.with_lock do
       @message.reload
-      next unless collaboration_eligible? && collaboration_history_clear?
+      next unless collaboration_eligible?
+
+      messages = @conversation.messages.reorder(:created_at, :id).to_a
+      next unless collaboration_history_clear?(messages)
 
       sender = User.find_by(id: Umi::ShumabitReply::Configuration.bridge_user_id)
       next unless sender
 
-      locale = collaboration_locale
+      locale = collaboration_locale(messages)
       marker = { segment: COLLABORATION_SEGMENT, locale: locale, source_message_id: @message.id }
       @conversation.messages.create!(account_id: @conversation.account_id, inbox_id: @inbox.id, sender: sender,
                                      message_type: :template, content: COLLABORATION_COPY.fetch(locale), content_attributes: { MARKER => marker })
@@ -110,10 +113,13 @@ class Umi::CustomerAcknowledgement # rubocop:disable Metrics/ClassLength
       (@inbox.channel_type == 'Channel::TwilioSms' && @inbox.channel.whatsapp?)
   end
 
-  def collaboration_history_clear?
-    messages = @conversation.messages.reorder(:created_at, :id).to_a
-    first = messages.find { |item| item.incoming? && !item.private? && !item.content_attributes['umi_recovered'] }
+  def collaboration_history_clear?(messages)
+    first = messages.find { |item| live_collaboration_incoming?(item) }
     first && first.created_at >= @started_at && messages.none? { |item| collaboration_blocker?(item) }
+  end
+
+  def live_collaboration_incoming?(message)
+    message.incoming? && !message.private? && !message.content_attributes['umi_recovered']
   end
 
   def collaboration_blocker?(message)
@@ -125,10 +131,15 @@ class Umi::CustomerAcknowledgement # rubocop:disable Metrics/ClassLength
     flag.present? && flag != 'none'
   end
 
-  def collaboration_locale
-    text = @message.content.to_s
-    return 'th' if text.match?(/\p{Thai}/)
-    return 'ru' if text.match?(/\p{Cyrillic}/)
+  def collaboration_locale(messages)
+    earlier = messages.reverse_each.select do |item|
+      item.id < @message.id && live_collaboration_incoming?(item) && !item.content_attributes['deleted']
+    end
+    ([@message] + earlier).each do |item|
+      text = item.content.to_s
+      return 'th' if text.match?(/\p{Thai}/)
+      return 'ru' if text.match?(/\p{Cyrillic}/)
+    end
 
     'en'
   end

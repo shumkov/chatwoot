@@ -101,6 +101,14 @@ RSpec.describe 'Automatic conversation classification' do # rubocop:disable RSpe
 
   context 'with the collaboration segment enabled' do
     let(:bridge) { create(:user, account: account, name: 'UMI', display_name: 'UMI') }
+    let(:pitch) do
+      create(:message, conversation: conversation, account: account, content: 'Can I make a video in exchange for a gifted dress?',
+                       created_at: 40.seconds.ago)
+    end
+    let(:collaboration_decision) do
+      { 'status' => 'not_sales', 'topics' => [{ 'label' => 'collaboration_request', 'evidence_message_ids' => [pitch.id] }],
+        'roles' => [], 'reason' => 'Gifted content proposal', 'evidence_message_ids' => [pitch.id] }
+    end
 
     before do
       InstallationConfig.create!(name: 'UMI_CUSTOMER_ACKNOWLEDGEMENTS', value: {
@@ -111,11 +119,8 @@ RSpec.describe 'Automatic conversation classification' do # rubocop:disable RSpe
     end
 
     it 'applies a pure gifted-content pitch and sends the segment template from the bridge user' do
-      pitch = create(:message, conversation: conversation, account: account, content: 'Can I make a video in exchange for a gifted dress?',
-                               created_at: 1.minute.ago)
-      result = { 'status' => 'not_sales', 'topics' => [{ 'label' => 'collaboration_request', 'evidence_message_ids' => [pitch.id] }],
-                 'roles' => [], 'reason' => 'Gifted content proposal', 'evidence_message_ids' => [pitch.id] }
-      allow(Umi::Funnel::ClassificationClient).to receive(:new).and_return(instance_double(Umi::Funnel::ClassificationClient, classify: result))
+      client = instance_double(Umi::Funnel::ClassificationClient, classify: collaboration_decision)
+      allow(Umi::Funnel::ClassificationClient).to receive(:new).and_return(client)
       with_modified_env UMI_FUNNEL_CLASSIFIER_MODE: 'auto', UMI_COMMERCE_BRIDGE_USER_ID: bridge.id.to_s do
         Umi::Funnel::ConversationClassifier.new(conversation).perform
       end
@@ -139,6 +144,44 @@ RSpec.describe 'Automatic conversation classification' do # rubocop:disable RSpe
       expect(conversation.label_list).to include('intent-ready-to-order')
       expect(conversation.label_list).not_to include('collaboration_request')
       expect(conversation.messages.template).to be_empty
+    end
+
+    %w[qualified order_placed purchased].each do |status|
+      it "keeps a later collaboration pitch out of a preserved #{status} conversation" do
+        if status == 'qualified'
+          Umi::Funnel::ConversationTransition.new(conversation: conversation, actor: create(:user, account: account), status: status,
+                                                  reason: 'Requested a reservation', evidence_message_ids: [message.id]).perform
+        else
+          conversation.project_umi_sales_status!(status)
+        end
+        client = instance_double(Umi::Funnel::ClassificationClient, classify: collaboration_decision)
+        allow(Umi::Funnel::ClassificationClient).to receive(:new).and_return(client)
+
+        with_modified_env UMI_FUNNEL_CLASSIFIER_MODE: 'auto', UMI_COMMERCE_BRIDGE_USER_ID: bridge.id.to_s do
+          Umi::Funnel::ConversationClassifier.new(conversation).perform
+        end
+
+        expect(conversation.reload.custom_attributes['umi_sales_status']).to eq(status)
+        expect(conversation.label_list).not_to include('collaboration_request')
+        expect(conversation.messages.template).to be_empty
+        expect(Umi::ConversationEvent.where(event_type: 'classification_evaluated').sole.payload).to include('outcome' => 'applied')
+      end
+    end
+
+    %w[intent-size-advice support-refund].each do |label|
+      it "keeps a later collaboration pitch out of a thread already carrying #{label}" do
+        conversation.update!(label_list: [label])
+        client = instance_double(Umi::Funnel::ClassificationClient, classify: collaboration_decision)
+        allow(Umi::Funnel::ClassificationClient).to receive(:new).and_return(client)
+
+        with_modified_env UMI_FUNNEL_CLASSIFIER_MODE: 'auto', UMI_COMMERCE_BRIDGE_USER_ID: bridge.id.to_s do
+          Umi::Funnel::ConversationClassifier.new(conversation).perform
+        end
+
+        expect(conversation.reload.label_list).to eq([label])
+        expect(conversation.messages.template).to be_empty
+        expect(Umi::ConversationEvent.where(event_type: 'classification_evaluated').sole.payload).to include('outcome' => 'applied')
+      end
     end
   end
 
