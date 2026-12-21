@@ -2,6 +2,220 @@
 
 require 'rails_helper'
 
+RSpec.describe Umi::CustomerAcknowledgement, '.acknowledge_collaboration' do # rubocop:disable RSpec/MultipleDescribes
+  subject(:acknowledge) { described_class.acknowledge_collaboration(incoming) }
+
+  let(:account) { create(:account) }
+  let(:channel) { create(:channel_widget, account: account) }
+  let(:inbox) { create(:inbox, account: account, channel: channel) }
+  let(:started_at) { 1.hour.ago.change(usec: 0) }
+  let(:conversation) do
+    create(:conversation, account: account, inbox: inbox, label_list: ['collaboration_request']).tap do |record|
+      record.project_umi_sales_status!('not_sales')
+    end
+  end
+  let(:text) { 'Can we collaborate?' }
+  let(:incoming) { create(:message, conversation: conversation, account: account, content: text) }
+  let(:bridge) { create(:user, :with_avatar, account: account, name: 'UMI', display_name: 'UMI') }
+  let(:settings) do
+    InstallationConfig.create!(name: 'UMI_CUSTOMER_ACKNOWLEDGEMENTS', value: {
+                                 'inbox_ids' => [], 'segments' => {
+                                   'collaboration_request' => { 'inbox_ids' => [inbox.id], 'started_at' => started_at.utc.iso8601 }
+                                 }
+                               })
+  end
+
+  around do |example|
+    with_modified_env UMI_COMMERCE_BRIDGE_USER_ID: bridge.id.to_s, UMI_BRIDGE_PUBLIC_SEND_GUARD: 'true' do
+      example.run
+    end
+  end
+
+  before do
+    allow(Facebook::Messenger::Subscriptions).to receive(:subscribe).and_return(true)
+    settings
+  end
+
+  {
+    'en' => ['Can we collaborate?',
+             'Thank you for reaching out. We have passed your message to our team, and they will get back to you if there is a fit.'],
+    'ru' => ['Hello, предлагаю съёмку',
+             'Спасибо за обращение. Мы передали ваше предложение команде — если будет подходящий формат, с вами свяжутся.'],
+    'th' => ['Hello, ขอร่วมงานค่ะ',
+             'ขอบคุณที่ติดต่อมานะคะ ทางเราได้ส่งต่อข้อความของคุณให้ทีมงานเรียบร้อยแล้ว หากมีโอกาสที่เหมาะสม ทีมงานจะติดต่อกลับค่ะ']
+  }.each do |locale, (input, copy)|
+    context "with #{locale} text" do
+      let(:text) { input }
+
+      it 'persists the exact public template and presents it from UMI with its avatar' do
+        expect { incoming }.not_to have_enqueued_job(Umi::CustomerAcknowledgementJob)
+        allow(Current).to receive(:user).and_return(bridge)
+        expect(Umi::Conversations::BridgePublicSendGuard.applies?).to be(true)
+        acknowledge
+
+        reply = conversation.messages.template.sole
+        expect(reply).to have_attributes(content: copy, private: false, sender: bridge)
+        expect(reply.content_attributes.fetch(described_class::MARKER)).to eq(
+          'segment' => 'collaboration_request', 'locale' => locale, 'source_message_id' => incoming.id
+        )
+        expect(reply.push_event_data[:sender]).to include(name: 'UMI', available_name: 'UMI', avatar_url: bridge.avatar_url)
+      end
+    end
+  end
+
+  it 'uses the earlier Thai pitch when the watermark is a portfolio URL' do
+    create(:message, conversation: conversation, account: account, content: 'ขอร่วมงานค่ะ')
+    portfolio = create(:message, conversation: conversation, account: account, content: 'https://example.test/portfolio')
+    described_class.acknowledge_collaboration(portfolio)
+
+    reply = conversation.messages.template.sole
+    expect(reply.content_attributes.fetch(described_class::MARKER)).to include('locale' => 'th', 'source_message_id' => portfolio.id)
+    expect(reply.content).to eq(described_class::COLLABORATION_COPY.fetch('th'))
+  end
+
+  it 'uses the earlier Russian pitch when the watermark is a portfolio attachment' do
+    create(:message, conversation: conversation, account: account, content: 'Предлагаю съёмку')
+    portfolio = create(:message, :with_attachment, conversation: conversation, account: account, content: nil)
+    described_class.acknowledge_collaboration(portfolio)
+
+    reply = conversation.messages.template.sole
+    expect(reply.content_attributes.fetch(described_class::MARKER)).to include('locale' => 'ru', 'source_message_id' => portfolio.id)
+    expect(reply.content).to eq(described_class::COLLABORATION_COPY.fetch('ru'))
+  end
+
+  it 'prefers the language of the watermark over earlier incoming text' do
+    create(:message, conversation: conversation, account: account, content: 'ขอร่วมงานค่ะ')
+    pitch = create(:message, conversation: conversation, account: account, content: 'Предлагаю съёмку')
+    described_class.acknowledge_collaboration(pitch)
+
+    expect(conversation.messages.template.sole.content_attributes.fetch(described_class::MARKER)).to include('locale' => 'ru')
+  end
+
+  it 'ignores deleted, recovered and private incoming text when looking for a language' do
+    create(:message, conversation: conversation, account: account, content: 'ขอร่วมงานค่ะ', content_attributes: { deleted: true })
+    create(:message, conversation: conversation, account: account, content: 'ขอร่วมงานค่ะ', content_attributes: { umi_recovered: true })
+    create(:message, conversation: conversation, account: account, content: 'ขอร่วมงานค่ะ', private: true)
+    reaction = create(:message, conversation: conversation, account: account, content: '👋')
+    described_class.acknowledge_collaboration(reaction)
+
+    expect(conversation.messages.template.sole.content_attributes.fetch(described_class::MARKER)).to include('locale' => 'en')
+  end
+
+  it 'sends once across incoming messages even if the first template is made private' do
+    acknowledge
+    conversation.messages.template.sole.update!(private: true)
+    later = create(:message, conversation: conversation, account: account, content: 'Another collaboration idea')
+    described_class.acknowledge_collaboration(later)
+    expect(conversation.messages.template.count).to eq(1)
+  end
+
+  it 'skips an old conversation with a new incoming message' do
+    conversation.update!(created_at: started_at - 1.second)
+    expect { acknowledge }.not_to change(conversation.messages.template, :count)
+  end
+
+  it 'skips when the first live message predates the cutover' do
+    create(:message, conversation: conversation, account: account, created_at: started_at - 1.second)
+    expect { acknowledge }.not_to change(conversation.messages.template, :count)
+  end
+
+  it 'ignores recovered rows when checking the first live message' do
+    create(:message, conversation: conversation, account: account, created_at: started_at - 1.second,
+                     content_attributes: { umi_recovered: true })
+    expect { acknowledge }.to change(conversation.messages.template, :count).by(1)
+  end
+
+  it 'skips a new collaboration whose last live message is outside the 24-hour window' do
+    settings.update!(value: settings.value.deep_merge('segments' => { 'collaboration_request' => { 'started_at' => 2.days.ago.utc.iso8601 } }))
+    incoming.update!(created_at: 25.hours.ago)
+    expect { acknowledge }.not_to change(conversation.messages.template, :count)
+  end
+
+  it 'skips when the segment is disabled' do
+    settings.update!(value: { 'inbox_ids' => [] })
+    expect { acknowledge }.not_to change(conversation.messages.template, :count)
+  end
+
+  it 'skips an inbox outside the segment allowlist' do
+    settings.update!(value: settings.value.deep_merge('segments' => { 'collaboration_request' => { 'inbox_ids' => [] } }))
+    expect { acknowledge }.not_to change(conversation.messages.template, :count)
+  end
+
+  it 'skips a non-open conversation' do
+    incoming
+    conversation.update!(status: :pending)
+    expect { acknowledge }.not_to change(conversation.messages.template, :count)
+  end
+
+  it 'skips a redacted contact' do
+    conversation.contact.update!(additional_attributes: { 'umi_profile_redacted' => true })
+    expect { acknowledge }.not_to change(conversation.messages.template, :count)
+  end
+
+  [nil, 'engaged', 'qualified', 'order_placed', 'purchased'].each do |status|
+    it "skips a conversation with sales status #{status.inspect}" do
+      conversation.project_umi_sales_status!(status)
+      expect { acknowledge }.not_to change(conversation.messages.template, :count)
+    end
+  end
+
+  %w[intent-size-advice support-refund collaboration-pending spam recruitment].each do |label|
+    it "skips a collaboration carrying #{label}" do
+      conversation.update!(label_list: ['collaboration_request', label])
+      expect { acknowledge }.not_to change(conversation.messages.template, :count)
+    end
+  end
+
+  %i[outgoing template].each do |message_type|
+    it "skips after any public #{message_type} message" do
+      create(:message, conversation: conversation, account: account, message_type: message_type, sender: create(:agent_bot))
+      expect { acknowledge }.not_to change(conversation.messages.template, :count)
+    end
+  end
+
+  it 'skips after a public human reply' do
+    create(:message, conversation: conversation, account: account, message_type: :outgoing, sender: create(:user, account: account))
+    expect { acknowledge }.not_to change(conversation.messages.template, :count)
+  end
+
+  it 'skips a private bridge quarantine note' do
+    create(:message, conversation: conversation, account: account, message_type: :outgoing, sender: bridge, private: true,
+                     content_attributes: { 'shumabit_draft' => { 'safety_flag' => 'flagged' } })
+    expect { acknowledge }.not_to change(conversation.messages.template, :count)
+  end
+
+  it 'allows a safe private bridge draft' do
+    create(:message, conversation: conversation, account: account, message_type: :outgoing, sender: bridge, private: true,
+                     content_attributes: { 'shumabit_draft' => { 'safety_flag' => 'none' } })
+    expect { acknowledge }.to change(conversation.messages.template, :count).by(1)
+  end
+
+  context 'with an email inbox' do
+    let(:channel) { create(:channel_email, account: account) }
+
+    it 'skips even if the inbox is listed' do
+      expect { acknowledge }.not_to change(conversation.messages.template, :count)
+    end
+  end
+
+  { channel_facebook_page: 'MESSENGER', channel_instagram: 'INSTAGRAM' }.each do |factory, network|
+    context "with a #{network} inbox" do
+      let(:channel) { create(factory, account: account) }
+
+      it 'refuses to send while the global HUMAN_AGENT tag is enabled' do
+        allow(GlobalConfigService).to receive(:load).and_call_original
+        allow(GlobalConfigService).to receive(:load).with("ENABLE_#{network}_CHANNEL_HUMAN_AGENT", nil).and_return(true)
+        expect { acknowledge }.not_to change(conversation.messages.template, :count)
+      end
+
+      it 'respects the native reply window' do
+        allow(conversation).to receive(:can_reply?).and_return(false)
+        expect { acknowledge }.not_to change(conversation.messages.template, :count)
+      end
+    end
+  end
+end
+
 RSpec.describe 'Umi::CustomerAcknowledgement' do
   let(:account) { create(:account) }
   let(:job) { Umi::CustomerAcknowledgementJob.new }

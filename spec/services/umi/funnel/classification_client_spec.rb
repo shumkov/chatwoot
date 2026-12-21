@@ -15,8 +15,8 @@ RSpec.describe Umi::Funnel::ClassificationClient do
     request = stub_request(:post, 'https://proxy.example.test/v1/chat/completions').with do |http|
       body = JSON.parse(http.body)
       properties = body.dig('response_format', 'json_schema', 'schema', 'properties')
-      expect(properties.dig('topics', 'items', 'properties', 'label', 'enum')).to include('recruitment')
-      expect(properties.dig('roles', 'items', 'properties', 'role', 'enum')).not_to include('recruitment')
+      expect(properties.dig('topics', 'items', 'properties', 'label', 'enum')).to include('recruitment', 'collaboration_request')
+      expect(properties.dig('roles', 'items', 'properties', 'role', 'enum')).not_to include('recruitment', 'collaboration_request')
       %w[topics roles].each do |field|
         evidence = properties.dig(field, 'items', 'properties', 'evidence_message_ids')
         expect(evidence).to include('type' => 'array', 'minItems' => 1)

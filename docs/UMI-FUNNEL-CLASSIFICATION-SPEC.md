@@ -113,7 +113,7 @@ QA, deployment and runtime readback**; current delivery status belongs in the li
 infra readiness record. This specification is not an activation receipt. Retain
 release19, `gpt-6-sol`, provider-default reasoning,
 and the existing automatic-activation boundary `2026-09-30T08:16:26Z`.
-Classifier v6 requires a newly accepted configuration digest recorded in the
+Classifier v7 requires a newly accepted configuration digest recorded in the
 infra readiness record.
 Do not move that boundary or replay historical conversations when widening the
 inbox allowlist. Other inboxes remain excluded unless separately approved.
@@ -126,11 +126,10 @@ Do not assume email subjects or typed sticker attachments are available.
 These representation checks supplement the accepted quality packet without
 changing model, prompt, extraction or evidence rules in this scope amendment.
 
-Automatic changes remain internal status/topics/allowed roles with private
-operator notes; there are no public replies. This extension changes neither
-historical-backfill scope nor Meta export eligibility, channel mappings,
-permissions or optimization claims. Existing destination gates remain separate
-from classification, including for WhatsApp and Instagram.
+Automatic classification updates status, topics and allowed roles and leaves
+private operator notes. A separate opt-in acknowledgement can send a fixed
+template for a newly classified collaboration pitch. Existing destination
+gates and historical-backfill scope still apply.
 
 Use durable `message_received` occurrences with live provenance, known source
 time, and no redaction. Private notes, outgoing messages, recovered/imported
@@ -218,6 +217,13 @@ Initial allowlist reuses the established label names:
   Job enquiries alone are `not_sales` and imply no customer role. In mixed
   conversations, assess sales intent separately and keep the topic. Agency
   pitches for recruiting services are `not_sales` without this topic.
+- `collaboration_request`: pure creator barter, gifting, modeling, photoshoot,
+  UGC, PR, event partnership, wholesale or stockist pitches. Classify these as
+  `not_sales`. In mixed chats, assess shopping and support normally, including
+  stock, sizing, fittings, order tracking and returns. Add the relevant
+  `intent-*` or `support-*` topics and preserve existing purchase states.
+  A role, bare story mention or personal discount request is insufficient
+  evidence for the collaboration topic.
 
 These labels mean topics observed in this conversation, not mutually exclusive
 current stages or payment facts. Add supported labels; do not automatically
@@ -228,8 +234,37 @@ input; genuinely new incoming evidence may justify it again.
 Provision missing allowlisted labels idempotently in the configured account.
 No wholesale taxonomy cleanup or new nested labels. Do not infer `spam`,
 `source-paid-ads`, waiting-for-payment or waiting-for-reply labels through
-this classifier. Non-sales reasons can identify collaboration. Existing status
+this classifier. Existing status
 projection continues to own `lead-qualified` / `lead-converted`.
+
+### Collaboration acknowledgement
+
+Use `UMI_CUSTOMER_ACKNOWLEDGEMENTS` to enable the collaboration segment
+independently of general customer acknowledgements. Set the segment's
+`started_at` to the actual UTC cutover.
+
+```json
+{
+  "inbox_ids": [],
+  "segments": {
+    "collaboration_request": {
+      "inbox_ids": [1, 2, 3, 6, 7, 10],
+      "started_at": "<T_CUTOVER_UTC_Z>"
+    }
+  }
+}
+```
+
+In accepted auto mode, applying a new pure collaboration label can create one
+public template attributed to `UMI_COMMERCE_BRIDGE_USER_ID`. The conversation
+and its first live incoming message must both meet the cutoff. An open,
+replyable thread with no prior public reply or acknowledgement marker is
+required. Sales and support threads, spam, recruitment, the legacy
+`collaboration-pending` queue, redacted contacts and quarantined bridge drafts
+are excluded. Email, voice and API inboxes are ineligible. Disable the Meta
+`HUMAN_AGENT` flags before enabling the segment on Meta inboxes. Thai script
+selects Thai copy, Cyrillic selects Russian, and other text selects English.
+Remove the segment configuration to disable it.
 
 ### Human correction
 

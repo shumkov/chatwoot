@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-class Umi::CustomerAcknowledgement
+class Umi::CustomerAcknowledgement # rubocop:disable Metrics/ClassLength
   CONFIG_NAME = 'UMI_CUSTOMER_ACKNOWLEDGEMENTS'
   MARKER = 'umi_customer_acknowledgement'
   BOUNDARY = 'umi_acknowledgement_closed_message_id'
@@ -10,6 +10,16 @@ class Umi::CustomerAcknowledgement
                "เราจะกลับมาตอบข้อความตั้งแต่เวลา 09:00 น. ค่ะ\n\n" \
                'Thank you for contacting UMI. Our team is available daily, 09:00–21:00 Bangkok time. ' \
                'We’ll be back to reply from 09:00.'
+  COLLABORATION_SEGMENT = 'collaboration_request'
+  COLLABORATION_COPY = {
+    'en' => 'Thank you for reaching out. We have passed your message to our team, and they will get back to you if there is a fit.',
+    'ru' => 'Спасибо за обращение. Мы передали ваше предложение команде — если будет подходящий формат, с вами свяжутся.',
+    'th' => 'ขอบคุณที่ติดต่อมานะคะ ทางเราได้ส่งต่อข้อความของคุณให้ทีมงานเรียบร้อยแล้ว หากมีโอกาสที่เหมาะสม ทีมงานจะติดต่อกลับค่ะ'
+  }.freeze
+  HUMAN_AGENT_FLAGS = {
+    'Channel::FacebookPage' => 'ENABLE_MESSENGER_CHANNEL_HUMAN_AGENT',
+    'Channel::Instagram' => 'ENABLE_INSTAGRAM_CHANNEL_HUMAN_AGENT'
+  }.freeze
   # A burst whose first eligible message follows a human-direction reply in the
   # same conversation within this window continues that exchange.
   CONTINUATION_WINDOW = 12.hours
@@ -28,6 +38,13 @@ class Umi::CustomerAcknowledgement
     return unless settings&.fetch('inbox_ids')&.include?(message.inbox_id)
 
     new(message, settings).schedule
+  end
+
+  def self.acknowledge_collaboration(message)
+    settings = configuration&.dig('segments', COLLABORATION_SEGMENT)
+    return unless settings&.fetch('inbox_ids')&.include?(message.inbox_id)
+
+    new(message, settings).perform_collaboration
   end
 
   def self.generation_for(settings, inbox_id)
@@ -56,7 +73,81 @@ class Umi::CustomerAcknowledgement
     @conversation.with_lock { acknowledge(mode) }
   end
 
+  def perform_collaboration
+    @conversation.with_lock do
+      @message.reload
+      next unless collaboration_eligible?
+
+      messages = @conversation.messages.reorder(:created_at, :id).to_a
+      next unless collaboration_history_clear?(messages)
+
+      sender = User.find_by(id: Umi::ShumabitReply::Configuration.bridge_user_id)
+      next unless sender
+
+      locale = collaboration_locale(messages)
+      marker = { segment: COLLABORATION_SEGMENT, locale: locale, source_message_id: @message.id }
+      @conversation.messages.create!(account_id: @conversation.account_id, inbox_id: @inbox.id, sender: sender,
+                                     message_type: :template, content: COLLABORATION_COPY.fetch(locale), content_attributes: { MARKER => marker })
+    end
+  end
+
   private
+
+  def collaboration_eligible? # rubocop:disable Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
+    return false unless @conversation.open? && @conversation.created_at >= @started_at
+    return false if @conversation.contact.additional_attributes['umi_profile_redacted']
+    return false unless @conversation.custom_attributes['umi_sales_status'] == 'not_sales'
+    return false unless @message.created_at >= @started_at && @message.created_at > 24.hours.ago && eligible?(@message)
+
+    collaboration_labels? && collaboration_channel? && !human_agent_tag? && @conversation.can_reply?
+  end
+
+  def collaboration_labels?
+    labels = @conversation.label_list
+    labels.include?(COLLABORATION_SEGMENT) && !labels.intersect?(%w[spam collaboration-pending recruitment]) &&
+      labels.none? { |label| label.start_with?('intent-', 'support-') }
+  end
+
+  def collaboration_channel?
+    %w[Channel::FacebookPage Channel::Instagram Channel::WebWidget Channel::Line Channel::Whatsapp].include?(@inbox.channel_type) ||
+      (@inbox.channel_type == 'Channel::TwilioSms' && @inbox.channel.whatsapp?)
+  end
+
+  def collaboration_history_clear?(messages)
+    first = messages.find { |item| live_collaboration_incoming?(item) }
+    first && first.created_at >= @started_at && messages.none? { |item| collaboration_blocker?(item) }
+  end
+
+  def live_collaboration_incoming?(message)
+    message.incoming? && !message.private? && !message.content_attributes['umi_recovered']
+  end
+
+  def collaboration_blocker?(message)
+    return true if message.content_attributes[MARKER]
+    return message.outgoing? || message.template? unless message.private?
+
+    draft = message.content_attributes['shumabit_draft']
+    flag = draft['safety_flag'] if draft.is_a?(Hash)
+    flag.present? && flag != 'none'
+  end
+
+  def collaboration_locale(messages)
+    earlier = messages.reverse_each.select do |item|
+      item.id < @message.id && live_collaboration_incoming?(item) && !item.content_attributes['deleted']
+    end
+    ([@message] + earlier).each do |item|
+      text = item.content.to_s
+      return 'th' if text.match?(/\p{Thai}/)
+      return 'ru' if text.match?(/\p{Cyrillic}/)
+    end
+
+    'en'
+  end
+
+  def human_agent_tag?
+    flag = HUMAN_AGENT_FLAGS[@inbox.channel_type]
+    flag && GlobalConfigService.load(flag, nil)
+  end
 
   def acknowledge(mode) # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
     @message.reload
@@ -166,8 +257,7 @@ class Umi::CustomerAcknowledgement
     end
       raise ArgumentError, 'Customer acknowledgement copy requires daily 09:00–21:00 hours'
     end
-    return unless @inbox.channel_type == 'Channel::FacebookPage' &&
-                  GlobalConfigService.load('ENABLE_MESSENGER_CHANNEL_HUMAN_AGENT', nil)
+    return unless human_agent_tag?
 
     raise ArgumentError, 'Automated acknowledgements cannot use the global HUMAN_AGENT messaging tag'
   end
