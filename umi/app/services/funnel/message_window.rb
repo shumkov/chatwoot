@@ -85,9 +85,9 @@ class Umi::Funnel::MessageWindow
     end
     return unless @policy[:duration] && native.created_at != source_at
 
-    # A recovered incoming can be stored after newer customer messages during replay.
+    # A delayed recovery write explains the mismatch only when it follows the latest trustworthy incoming.
     native_source_at = trustworthy_time(native)
-    return if native_source_at && native_source_at < native.created_at
+    return if native_source_at && native_source_at < native.created_at && source_at < native.created_at
 
     'native_incoming_mismatch'
   end

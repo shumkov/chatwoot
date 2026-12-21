@@ -92,6 +92,20 @@ RSpec.describe 'Umi::Funnel::MessageWindow' do
     expect(window).to include(state: 'unknown', reason: 'native_incoming_mismatch', last_incoming_message_id: recovered.id)
   end
 
+  it 'keeps the window unknown when another recovered source time is later than native storage' do
+    native_at = as_of - 24.hours - 1.minute
+    source_at = native_at + 5.minutes
+    trusted = create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming,
+                               created_at: native_at - 10.minutes,
+                               content_attributes: { umi_recovered: true, external_created_at: source_at.iso8601 })
+    native = create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming, created_at: native_at,
+                              content_attributes: { umi_recovered: true, external_created_at: (native_at - 1.hour).iso8601 })
+
+    expect(window).to include(can_reply: false, state: 'unknown', reason: 'native_incoming_mismatch',
+                              native_last_incoming_message_id: native.id, last_incoming_message_id: trusted.id,
+                              standard_expires_at: (source_at + 24.hours).iso8601(6))
+  end
+
   [{ deleted: true }, { umi_recovered: true, external_created_at: 'unknown' }].each do |attributes|
     it "keeps #{attributes.keys.first} native history uncertain" do
       incoming
