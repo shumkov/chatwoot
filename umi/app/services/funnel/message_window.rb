@@ -83,7 +83,13 @@ class Umi::Funnel::MessageWindow
       source = Umi::Funnel::EventRecorder.source_time(message.content_attributes['external_created_at'])
       return 'source_time_unavailable' unless source
     end
-    return 'native_incoming_mismatch' if @policy[:duration] && native.created_at != source_at
+    return unless @policy[:duration] && native.created_at != source_at
+
+    # A delayed recovery write explains the mismatch only when it follows the latest trustworthy incoming.
+    native_source_at = trustworthy_time(native)
+    return if native_source_at && native_source_at < native.created_at && source_at < native.created_at
+
+    'native_incoming_mismatch'
   end
 
   def future_source_time?

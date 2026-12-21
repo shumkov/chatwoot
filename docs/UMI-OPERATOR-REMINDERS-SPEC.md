@@ -318,10 +318,12 @@ without asserting consent or provider deliverability.
 
 Native incoming includes hidden/recovered history, while trustworthy chronology
 excludes private/deleted incoming and uses the source time for recovered incoming.
-A deadline-changing discrepancy, unavailable source time, future timestamp or
-incompatible policy is unknown. Live future incoming detection is batched across
-the queue page; policy selection is shared per inbox and the existing batched
-message load supplies chronology. No provider API is called.
+When the latest stored incoming is recovered and has a trustworthy source time
+earlier than storage, the window follows the latest trustworthy incoming time.
+`can_reply` reflects the native reply gate. Unexplained discrepancies, unavailable
+source times, future timestamps and incompatible policies are unknown. Live future
+incoming detection is batched across the queue page. Policy selection is shared per
+inbox and the existing batched message load supplies chronology. No provider API is called.
 
 Operational `response_episodes` requested with `INCLUDE_EVIDENCE=1` add the same
 `message_window` only for still-unanswered episodes, using incoming at or before
