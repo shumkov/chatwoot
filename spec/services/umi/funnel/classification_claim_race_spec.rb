@@ -20,7 +20,7 @@ RSpec.describe 'Classification evidence application' do # rubocop:disable RSpec/
                                             content: 'Can I reserve this dress for fitting?', created_at: 1.minute.ago)
       Umi::Funnel::EventRecorder.capture_message(message)
       decision = { 'status' => 'qualified', 'topics' => [], 'roles' => [], 'reason' => 'Requested a fitting',
-                   'evidence_message_ids' => [message.id] }
+                   'evidence_message_ids' => [message.id], 'collaboration_offer' => '' }
       allow(Umi::Funnel::ClassificationClient).to receive(:new).and_return(instance_double(Umi::Funnel::ClassificationClient, classify: decision))
       service = Umi::Funnel::ConversationClassifier.new(conversation)
       allow(service).to receive(:apply!).and_wrap_original do |original, *arguments|

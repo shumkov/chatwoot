@@ -57,7 +57,8 @@ class Umi::Funnel::ClassificationReview
       input = sample.fetch('context').deep_symbolize_keys
       warning = Umi::Funnel::ClassificationClient.uncertainty(input)
       proposal = if warning
-                   { 'status' => 'uncertain', 'topics' => [], 'roles' => [], 'reason' => warning.humanize, 'evidence_message_ids' => [] }
+                   { 'status' => 'uncertain', 'topics' => [], 'roles' => [], 'reason' => warning.humanize,
+                     'evidence_message_ids' => [], 'collaboration_offer' => '' }
                  else
                    Umi::Funnel::ClassificationClient.new.classify(input)
                  end

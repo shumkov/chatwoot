@@ -113,7 +113,7 @@ QA, deployment and runtime readback**; current delivery status belongs in the li
 infra readiness record. This specification is not an activation receipt. Retain
 release19, `gpt-6-sol`, provider-default reasoning,
 and the existing automatic-activation boundary `2026-09-30T08:16:26Z`.
-Classifier v7 requires a newly accepted configuration digest recorded in the
+Classifier v8 requires a newly accepted configuration digest recorded in the
 infra readiness record.
 Do not move that boundary or replay historical conversations when widening the
 inbox allowlist. Other inboxes remain excluded unless separately approved.
@@ -153,8 +153,10 @@ Return one object with no additional keys:
 |---|---|
 | `status` | `engaged`, `qualified`, `not_sales`, or `uncertain` |
 | `topics` | Unique values from the allowlist below |
+| `roles` | Proposed allowlisted positive roles with their own incoming evidence |
 | `reason` | Brief explanation, 1–1000 characters; do not copy unnecessary personal details |
 | `evidence_message_ids` | IDs of supplied live incoming messages supporting the decision |
+| `collaboration_offer` | One-line English proposal summary, at most 120 characters. Empty when the classifier does not propose a pure `collaboration_request` or cannot summarize it safely. |
 
 Require valid incoming evidence for every applied decision. A new automatic
 qualification must cite only qualifying incoming evidence newer than both the latest
@@ -236,6 +238,40 @@ No wholesale taxonomy cleanup or new nested labels. Do not infer `spam`,
 `source-paid-ads`, waiting-for-payment or waiting-for-reply labels through
 this classifier. Existing status
 projection continues to own `lead-qualified` / `lead-converted`.
+
+### Collaboration offer summary
+
+The v8 prompt asks the classifier to describe the proposed work and exchange
+in general terms and omit names, handles, identifiers, addresses, contact
+details, links, currencies and prices. Ruby normalizes whitespace, rejects
+unsafe text including common URL, email, phone and currency formats and
+numeric amounts without a currency, then caps the result at 120 characters.
+An unsafe or empty summary leaves the marker unset and the validated decision
+carries an empty summary.
+
+Accepted automatic classification fills a blank
+`conversation.custom_attributes["umi_collaboration_offer"]` when the
+collaboration topic passes the evidence and correction checks, the projected
+status is `not_sales`, and the conversation has no observed or proposed
+sales/support topic. A nonblank marker is preserved on later classifications.
+Contact erasure removes the marker. The bridge and seed script can read this
+attribute to supply `offer` to the Instagram role without exposing message
+bodies to that role.
+
+Use `Umi::Funnel::ConversationClassifier.summarize_collaboration_offers` to
+preview screened summaries for the `collaboration-pending` label in configured
+funnel accounts and classifier inboxes. It returns a map of internal conversation
+IDs to screened summaries. A timeout or invalid decision returns an
+`{ error: "<exception class>" }` entry for that conversation and the scan
+continues. Eligible conversations are open, pending or snoozed,
+have a blank marker, and have no redaction, sales/support topics or sales status
+beyond `unevaluated` or `not_sales`. Older public incoming messages can support a
+summary through the same classifier and input ceiling. The preview runs sandboxed
+inference and makes zero data changes. With `write: true`, the only write fills the
+marker. A stale or newly ineligible result is discarded after checking current
+history, labels, status and contact under lock. The helper sends no replies or
+acknowledgements and makes no label, role or sales-status changes. Completed
+entries are skipped on retry.
 
 ### Collaboration acknowledgement
 

@@ -42,7 +42,8 @@ RSpec.describe Umi::Funnel::ClassificationReview do
   it 'validates raw review proposals without replacing them with human expectations or applying changes' do
     message
     packet = JSON.parse(described_class.export(account_id: account.id, manifest: manifest).to_json)
-    proposal = { 'status' => 'engaged', 'topics' => [], 'roles' => [], 'reason' => 'Greeting', 'evidence_message_ids' => [message.id] }
+    proposal = { 'status' => 'engaged', 'topics' => [], 'roles' => [], 'reason' => 'Greeting', 'evidence_message_ids' => [message.id],
+                 'collaboration_offer' => '' }
     allow(Umi::Funnel::ClassificationClient).to receive(:new).and_return(instance_double(Umi::Funnel::ClassificationClient, classify: proposal))
     result = nil
     expect { result = described_class.infer(packet) }.not_to change(Umi::ConversationEvent, :count)
@@ -65,7 +66,7 @@ RSpec.describe Umi::Funnel::ClassificationReview do
   it 'can evaluate historical buying intent only in explicit retrospective review without making it live evidence' do
     message.update!(created_at: 5.days.ago, content: 'Please reserve the blue dress in size M for pickup tomorrow')
     proposal = { 'status' => 'qualified', 'topics' => [], 'roles' => [], 'reason' => 'Explicit buying request',
-                 'evidence_message_ids' => [message.id] }
+                 'evidence_message_ids' => [message.id], 'collaboration_offer' => '' }
     live = described_class.export(account_id: account.id, manifest: manifest)
     expect { Umi::Funnel::ClassificationClient.validate!(proposal, live[:samples].sole[:context]) }
       .to raise_error(Umi::Funnel::ClassificationClient::InvalidDecision)
@@ -91,7 +92,7 @@ RSpec.describe Umi::Funnel::ClassificationReview do
     packet = JSON.parse(described_class.export(account_id: account.id, manifest: manifest).to_json)
     sample = packet['samples'].sole
     sample['proposal'] = { 'status' => 'engaged', 'topics' => [], 'roles' => [], 'reason' => '</script><script>alert(2)</script>',
-                           'evidence_message_ids' => [message.id] }
+                           'evidence_message_ids' => [message.id], 'collaboration_offer' => '' }
     html = UmiClassifierReview.render(packet)
     expect(html).not_to include('<script>alert(')
     expect(html).to include('&lt;/script&gt;', "#sample-10-message-#{message.id}", 'Regular customer', 'browser-draft')
