@@ -578,6 +578,14 @@ Files: `config/initializers/zz_umi_line_identity_binding.rb`,
 `vitest.config.ts`, `docs/UMI-LINE-IDENTITY-BINDING-*`,
 `spec/requests/umi_line_identity_binding_*.rb`, and `spec/services/umi/line/`.
 
+### 91. Deduplicate email reply sender names
+
+When the friendly sender name matches the inbox business name after trimming and
+case-insensitive comparison, `ConversationReplyMailer` uses the existing
+professional format. A brand reply reads `UMI <info@umi.store>`, and a reply from
+Ivan reads `Ivan from UMI <info@umi.store>` in friendly mode. The change belongs
+in the shared mailer formatter, where both localized formats are selected.
+
 ## Completed one-time operations
 
 The historical Facebook/Instagram archive and profile migration formerly
@@ -622,6 +630,8 @@ Git ancestry but is not a supported operator workflow.
 | 88 | Omit Shumabit companion notes from operator reminders | `umi/app/services/funnel/operator_queue.rb`, `spec/services/umi/funnel/operator_queue_spec.rb` | Extends patches 75 and 83 to the separate Translation and Note for staff messages. The queue omits a private outgoing note when its author was the bridge at the note's timestamp and its `shumabit_bridge` object carries boolean `companion: true`. Those notes no longer count as human evidence or change the queue revision. | Native operator reminders distinguish generated companion notes from staff activity, or Shumabit stops posting separate companions. |
 | 89 | Limit HR bot replies to recruitment conversations | `umi/app/controllers/conversations/hr_bot_public_send_guard.rb`, `config/initializers/zz_umi_recruitment_public_send_guard.rb`, `spec/requests/umi/hr_bot_public_send_guard_spec.rb` | The dedicated `UMI_HR_BOT_USER_ID` user **must have the `agent` role, never `administrator`**. Administrators can create automation rules whose `send_message` runs with a nil user. The bot can leave private notes anywhere it has access. Native public replies and retries require the exact conversation label `recruitment`. Other sends and all new conversations return 403. Conversation validation prevents the bot from adding `recruitment` through the labels API, bulk actions or macros. It can keep or remove an existing label. The message builder checks both users and raises `BridgePublicSendRefused`. Blank or unset disables the guard. An invalid ID or one shared with the Shumabit bridge stops boot. The bridge guard stays first. | Chatwoot supports label-scoped reply permissions, preventing self-assignment of the required label and disabling new conversations for individual agents, or the dedicated HR bot is retired. |
 | 90 | Compact Shopify attribution links within channel limits | `umi/app/services/shopify/{order_link_token_service,message_order_linkable}.rb`, focused token, message, product card and Shumabit specs | Patch 25 now signs a random nonce in a 47-character v2 token. Redis keeps the single-use claim for 30 days. Existing v1 links remain valid until expiry. If attribution would push a reply over its channel limit, Chatwoot sends the original text and discards the unused claim. | Remove with patch 25 or when upstream supports compact single-use attribution and enforces channel limits after link rewriting. |
+
+| 91 | Deduplicate email reply sender names | `app/mailers/conversation_reply_mailer.rb`, `spec/mailers/conversation_reply_mailer_spec.rb` | Friendly email headers display the business name once when the sender has the same name. | Upstream deduplicates matching friendly sender and business names. |
 
 <!-- Add new patches here as commits, newest last. -->
 

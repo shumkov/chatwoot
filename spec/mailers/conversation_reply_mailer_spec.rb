@@ -604,6 +604,39 @@ RSpec.describe ConversationReplyMailer do
         expect(mail['from'].value).to eq "Notifications from #{smtp_channel.inbox.sanitized_name} <#{smtp_channel.email}>"
       end
 
+      context 'with UMI as the business name' do
+        before do
+          conversation.inbox.update!(sender_name_type: 0, business_name: 'UMI')
+        end
+
+        ['UMI', ' umi '].each do |display_name|
+          it "renders the business name once when the sender's display name is #{display_name.inspect}" do
+            message.sender.update!(display_name: display_name)
+
+            mail = described_class.email_reply(message)
+
+            expect(mail['from'].value).to eq "UMI <#{smtp_channel.email}>"
+          end
+        end
+
+        it 'renders the sender and business names when they differ' do
+          message.sender.update!(display_name: 'Ivan')
+
+          mail = described_class.email_reply(message)
+
+          expect(mail['from'].value).to eq "Ivan from UMI <#{smtp_channel.email}>"
+        end
+
+        it 'renders only the business name when professional naming is enabled' do
+          conversation.inbox.update!(sender_name_type: 1)
+          message.sender.update!(display_name: 'Ivan')
+
+          mail = described_class.email_reply(message)
+
+          expect(mail['from'].value).to eq "UMI <#{smtp_channel.email}>"
+        end
+      end
+
       context 'when friendly name enabled' do
         before do
           conversation.inbox.update(sender_name_type: 0)
