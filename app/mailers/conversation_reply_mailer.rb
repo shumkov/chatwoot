@@ -90,11 +90,16 @@ class ConversationReplyMailer < ApplicationMailer
   end
 
   def sender_name(sender_email)
-    if @inbox.friendly?
-      I18n.t('conversations.reply.email.header.friendly_name', sender_name: custom_sender_name, business_name: business_name,
-                                                               from_email: sender_email)
+    friendly = @inbox.friendly?
+    sender = custom_sender_name if friendly
+    business = business_name
+    normalized_sender = sender.to_s.strip
+    same_name = normalized_sender.present? && normalized_sender.casecmp?(business.to_s.strip)
+
+    if friendly && !same_name
+      I18n.t('conversations.reply.email.header.friendly_name', sender_name: sender, business_name: business, from_email: sender_email)
     else
-      I18n.t('conversations.reply.email.header.professional_name', business_name: business_name, from_email: sender_email)
+      I18n.t('conversations.reply.email.header.professional_name', business_name: business, from_email: sender_email)
     end
   end
 
