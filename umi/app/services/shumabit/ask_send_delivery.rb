@@ -33,6 +33,9 @@ class Umi::Shumabit::AskSendDelivery
         row.record_message_failure!(@message.external_error, rejection: rejection)
       elsif proof
         row.update!(state: 'sent', proof: proof, sent_at: Time.current)
+      else
+        row.record_message_failure!(nil)
+        Messages::StatusUpdateService.new(@message, 'failed', row.reason).perform
       end
     end
   end

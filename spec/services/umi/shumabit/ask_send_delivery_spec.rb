@@ -56,6 +56,19 @@ RSpec.describe Umi::Shumabit::AskSendDelivery do
     expect(message.reload).to have_attributes(status: 'failed', external_error: 'delivery_unconfirmed')
   end
 
+  it 'records a LINE 500 as unconfirmed and keeps the operation reserved', :aggregate_failures do
+    client = instance_double(Line::Bot::Client)
+    allow(Line::Bot::Client).to receive(:new).and_return(client)
+    reply = instance_double(Net::HTTPInternalServerError, code: '500')
+    allow(client).to receive(:push_message).with(recipient, { type: 'text', text: message.content }).and_return(reply)
+
+    2.times { SendReplyJob.perform_now(message.id) }
+
+    expect(client).to have_received(:push_message).once
+    expect(message.reload).to have_attributes(status: 'failed', external_error: 'delivery_unconfirmed')
+    expect(row.reload).to have_attributes(state: 'failed', reason: 'delivery_unconfirmed', operation_key: 'reply:7')
+  end
+
   it 'reads a provider failure that commits before the result acquires the ledger lock' do
     row.update!(state: 'claimed')
     allow(row).to receive(:with_lock).and_wrap_original do |lock, &block|
@@ -250,6 +263,17 @@ RSpec.describe Umi::Shumabit::AskSendDelivery do
       2.times { SendReplyJob.perform_now(message.id) }
       expect(request).to have_been_requested.once
       expect(row.reload).to have_attributes(state: 'failed', reason: 'provider_rejected', operation_key: nil)
+    end
+
+    it 'records a WhatsApp 500 as unconfirmed and keeps the operation reserved', :aggregate_failures do
+      request = stub_request(:post, request_url)
+                .to_return(status: 500, headers: { 'Content-Type' => 'application/json' }, body: { error: { code: 2 } }.to_json)
+
+      2.times { SendReplyJob.perform_now(message.id) }
+
+      expect(request).to have_been_requested.once
+      expect(message.reload).to have_attributes(status: 'failed', external_error: 'delivery_unconfirmed')
+      expect(row.reload).to have_attributes(state: 'failed', reason: 'delivery_unconfirmed', operation_key: 'reply:7')
     end
 
     %w[~x~ ~~x~~].each do |text|
