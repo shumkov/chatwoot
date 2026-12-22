@@ -205,6 +205,16 @@ RSpec.describe 'Numbered Shumabit contact actions', type: :request do
       expect(response.parsed_body).to include('status' => 'held', 'reason' => 'email_differs')
     end
 
+    it 'holds the customer link if Shopify closes the connection before returning a customer' do
+      allow(client).to receive(:get).and_raise(EOFError)
+      claim.call
+
+      expect { write.call }.not_to(change { contact.reload.attributes })
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include('status' => 'held', 'reason' => 'customer_unreadable')
+      expect(approval.reload.content_attributes.dig('umi_selection', 'steps', '2')).to eq('state' => 'claimed')
+    end
+
     it 'holds if Shopify does not prove the requested customer id' do
       allow(client).to receive(:get).and_return(instance_double(ShopifyAPI::Clients::HttpResponse,
                                                                 body: { 'customer' => { 'id' => 52, 'email' => 'buyer@example.invalid' } }))

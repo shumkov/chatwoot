@@ -12,7 +12,8 @@
         "email": "buyer@example.invalid",
         "phone": "+66812345678"
       },
-      "verdict": "linked"
+      "verdict": "linked",
+      "js_expected": "proven"
     },
     {
       "name": "matches phone alone",
@@ -25,7 +26,8 @@
         "email": "buyer@example.invalid",
         "phone": "+66812345678"
       },
-      "verdict": "linked"
+      "verdict": "linked",
+      "js_expected": "proven"
     },
     {
       "name": "matches both identifiers",
@@ -39,7 +41,8 @@
         "email": "buyer@example.invalid",
         "phone": "+66812345678"
       },
-      "verdict": "linked"
+      "verdict": "linked",
+      "js_expected": "proven"
     },
     {
       "name": "holds a mismatching email even when the phone matches",
@@ -53,7 +56,8 @@
         "email": "buyer@example.invalid",
         "phone": "+66812345678"
       },
-      "verdict": "email_differs"
+      "verdict": "email_differs",
+      "js_expected": "email_differs"
     },
     {
       "name": "holds a mismatching phone even when the email matches",
@@ -67,7 +71,8 @@
         "email": "buyer@example.invalid",
         "phone": "+66812345678"
       },
-      "verdict": "phone_differs"
+      "verdict": "phone_differs",
+      "js_expected": "phone_differs"
     },
     {
       "name": "holds when the contact has no identifier",
@@ -78,7 +83,8 @@
         "email": "buyer@example.invalid",
         "phone": "+66812345678"
       },
-      "verdict": "no_identifier"
+      "verdict": "no_identifier",
+      "js_expected": "no_identifier"
     },
     {
       "name": "holds when Shopify has no email required by the contact",
@@ -91,7 +97,8 @@
         "id": 42,
         "phone": "+66812345678"
       },
-      "verdict": "s_missing_identifier"
+      "verdict": "s_missing_identifier",
+      "js_expected": "s_missing_identifier"
     },
     {
       "name": "holds when Shopify has no phone required by the contact",
@@ -104,7 +111,8 @@
         "id": 42,
         "email": "buyer@example.invalid"
       },
-      "verdict": "s_missing_identifier"
+      "verdict": "s_missing_identifier",
+      "js_expected": "s_missing_identifier"
     },
     {
       "name": "holds when Shopify is unreadable",
@@ -114,7 +122,8 @@
         "phone_number": "+66812345678"
       },
       "shopify_customer": null,
-      "verdict": "customer_unreadable"
+      "verdict": "customer_unreadable",
+      "js_expected": "customer_unreadable"
     },
     {
       "name": "holds when Shopify returns a different customer",
@@ -128,7 +137,9 @@
         "email": "buyer@example.invalid",
         "phone": "+66812345678"
       },
-      "verdict": "customer_unreadable"
+      "verdict": "customer_unreadable",
+      "js_expected": "proven",
+      "js_expected_after_customer_id_check": "customer_unreadable"
     },
     {
       "name": "holds a normalized email on another contact",
@@ -147,7 +158,8 @@
           "email": " BUYER@Example.Invalid "
         }
       ],
-      "verdict": "identifier_in_use"
+      "verdict": "identifier_in_use",
+      "js_expected": "other_contact_matches"
     },
     {
       "name": "holds a Shopify phone on another contact even if the approved contact lacks it",
@@ -165,7 +177,8 @@
           "phone_number": "+66812345678"
         }
       ],
-      "verdict": "identifier_in_use"
+      "verdict": "identifier_in_use",
+      "js_expected": "other_contact_matches"
     },
     {
       "name": "holds when identifiers are split across several contacts",
@@ -187,7 +200,8 @@
           "phone_number": "+66812345678"
         }
       ],
-      "verdict": "identifier_in_use"
+      "verdict": "identifier_in_use",
+      "js_expected": "other_contact_matches"
     },
     {
       "name": "holds an existing link to the same customer",
@@ -204,7 +218,9 @@
         "email": "buyer@example.invalid",
         "phone": "+66812345678"
       },
-      "verdict": "already_linked"
+      "verdict": "already_linked",
+      "js_expected": "proven",
+      "scope": "link_customer_once"
     },
     {
       "name": "holds an existing link to a different customer",
@@ -221,7 +237,8 @@
         "email": "buyer@example.invalid",
         "phone": "+66812345678"
       },
-      "verdict": "already_linked"
+      "verdict": "already_linked",
+      "js_expected": "bound_to_other_customer"
     },
     {
       "name": "holds when a different contact with no common identifier carries the customer",
@@ -242,7 +259,9 @@
           }
         }
       ],
-      "verdict": "customer_bound_elsewhere"
+      "verdict": "customer_bound_elsewhere",
+      "js_expected": "proven",
+      "scope": "link_customer_once"
     },
     {
       "name": "holds when a different contact stores the bound customer as a GID",
@@ -263,7 +282,9 @@
           }
         }
       ],
-      "verdict": "customer_bound_elsewhere"
+      "verdict": "customer_bound_elsewhere",
+      "js_expected": "proven",
+      "scope": "link_customer_once"
     },
     {
       "name": "holds a redacted contact",
@@ -280,7 +301,8 @@
         "email": "buyer@example.invalid",
         "phone": "+66812345678"
       },
-      "verdict": "redacted"
+      "verdict": "redacted",
+      "js_expected": "redacted"
     },
     {
       "name": "normalizes email like Ruby strip and downcase",
@@ -293,7 +315,8 @@
         "email": "\tBuyer@EXAMPLE.Invalid ",
         "phone": "+66812345678"
       },
-      "verdict": "linked"
+      "verdict": "linked",
+      "js_expected": "proven"
     },
     {
       "name": "uses the valid default address phone when the top-level phone is local",
@@ -308,7 +331,8 @@
           "phone": " +66812345678 "
         }
       },
-      "verdict": "linked"
+      "verdict": "linked",
+      "js_expected": "proven"
     },
     {
       "name": "holds a local Shopify phone without an E.164 default address",
@@ -320,7 +344,8 @@
         "id": 42,
         "phone": "0812345678"
       },
-      "verdict": "s_missing_identifier"
+      "verdict": "s_missing_identifier",
+      "js_expected": "s_missing_identifier"
     },
     {
       "name": "does not reinterpret a local contact phone",
@@ -333,7 +358,8 @@
         "email": "buyer@example.invalid",
         "phone": "+66812345678"
       },
-      "verdict": "phone_differs"
+      "verdict": "phone_differs",
+      "js_expected": "phone_differs"
     },
     {
       "name": "holds when the Shopify email format is invalid",
@@ -346,7 +372,8 @@
         "email": "Buyer @Example.Invalid",
         "phone": "+66812345678"
       },
-      "verdict": "s_missing_identifier"
+      "verdict": "s_missing_identifier",
+      "js_expected": "s_missing_identifier"
     },
     {
       "name": "rejects a NUL inside a Shopify email",
@@ -359,7 +386,8 @@
         "email": "Bu\u0000yer@Example.Invalid",
         "phone": "+66812345678"
       },
-      "verdict": "s_missing_identifier"
+      "verdict": "s_missing_identifier",
+      "js_expected": "s_missing_identifier"
     },
     {
       "name": "normalizes Unicode email case per code point",
@@ -371,7 +399,8 @@
         "id": 42,
         "email": "οσ@example.invalid"
       },
-      "verdict": "linked"
+      "verdict": "linked",
+      "js_expected": "proven"
     },
     {
       "name": "keeps a non-breaking space in the email identifier",
@@ -384,7 +413,8 @@
         "email": "buyer@example.invalid",
         "phone": "+66812345678"
       },
-      "verdict": "email_differs"
+      "verdict": "email_differs",
+      "js_expected": "email_differs"
     }
   ]
 }

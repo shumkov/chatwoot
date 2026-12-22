@@ -17,7 +17,7 @@ module Umi::Shopify::CustomerIdentity
 
     customer
   rescue ActiveRecord::RecordNotFound, ActiveRecord::SoleRecordExceeded, ShopifyAPI::Errors::HttpResponseError,
-         Timeout::Error, SocketError, SystemCallError, JSON::ParserError, OpenSSL::SSL::SSLError
+         Timeout::Error, IOError, SocketError, SystemCallError, JSON::ParserError, OpenSSL::SSL::SSLError
     raise Umi::Shopify::CommerceError, 'customer_unreadable'
   end
 
