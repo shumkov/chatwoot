@@ -5,9 +5,9 @@
 # lower than the approval's.
 #
 # Only trusted bridge marker notes count, and an option-bearing note is one whose options pass the strict checks. The
-# open turn is everything after the last public, non-activity message. A note is used when it carries the owner key, or
-# when an earlier note's valid binding names it (an unclaimed approval or a closed tombstone). A deleted private note
-# by a bridge author after an option-bearing note blocks it: it may have been a newer draft.
+# open turn starts after the last public change that counts for selection freshness. A note is used when it carries
+# the owner key, or when an earlier note's valid binding names it (an unclaimed approval or a closed tombstone).
+# A deleted private note by a bridge author after an option-bearing note blocks it: it may have been a newer draft.
 #
 # With a reply reference, every supplied reference must resolve to exactly one message (a source id is not unique),
 # all to the same option-bearing note, which must be the latest marker note with no deleted bridge note after it.
@@ -152,7 +152,7 @@ class Umi::Shumabit::TargetBinding
   end
 
   def public_rows
-    @public_rows ||= @rows.reject { |row| row.private? || row.activity? }
+    @public_rows ||= @rows.select { |row| Umi::ShumabitReply::Evidence.selection_freshness_candidate?(row) }
   end
 
   def after?(row, other)
