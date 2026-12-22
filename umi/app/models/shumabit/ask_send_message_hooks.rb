@@ -18,11 +18,11 @@ module Umi::Shumabit::AskSendMessageHooks
   end
 
   def record_ask_delivery_failure
-    row = Umi::AskSend.find_by(message_id: id, state: 'sent')
+    row = Umi::AskSend.find_by(message_id: id)
     return unless row
 
     row.with_lock do
-      row.update!(state: 'failed', reason: 'delivery_unconfirmed') if row.state == 'sent'
+      row.record_message_failure!(external_error) if row.state == 'sent'
     end
   end
 end

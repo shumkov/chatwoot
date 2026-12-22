@@ -46,9 +46,19 @@ module Umi::Shumabit::AskSendTransports
 
       payload = { recipient: { id: @ask_delivery.recipient }, message: { text: @ask_delivery.body }, messaging_type: 'RESPONSE' }
       result = JSON.parse(::Facebook::Messenger::Bot.deliver(payload, page_id: channel.page_id))
-      return reject_ask_delivery if result.dig('error', 'code').present?
-
       message.update!(source_id: result['message_id']) if result['message_id'].present?
+    rescue ::Facebook::Messenger::FacebookError => e
+      raise unless @ask_delivery
+
+      handle_ask_facebook_error(e)
+    end
+
+    def handle_ask_facebook_error(error)
+      code = error.code.to_i
+      code == 190 ? channel.authorization_error! : handle_facebook_error(error)
+      raise error if code.zero? || code.in?([1, 2, 1200]) || error.is_a?(::Facebook::Messenger::Bot::InternalError)
+
+      reject_ask_delivery
     end
   end
 
@@ -156,12 +166,16 @@ module Umi::Shumabit::AskSendTransports
       mail.delivery_method.deliver!(mail)
       @ask_smtp_returned = true
       message.update!(source_id: mail.message_id)
+    rescue Net::SMTPFatalError
+      raise unless @ask_delivery
+
+      reject_ask_delivery
     end
 
     def approved_mail?(mail)
       mail.to == [@ask_delivery.recipient] && mail.cc.blank? && mail.bcc.blank? &&
         mail.subject == @ask_delivery.row.subject && mail.mime_type == 'text/plain' &&
-        mail.body.decoded == @ask_delivery.body
+        Mail::Utilities.to_lf(mail.body.decoded) == @ask_delivery.body
     end
   end
 end

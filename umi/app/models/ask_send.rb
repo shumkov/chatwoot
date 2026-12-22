@@ -13,6 +13,11 @@ class Umi::AskSend < ApplicationRecord
     public_fields.merge(deleted: message_attributes.nil? || message_attributes['deleted'] == true)
   end
 
+  def record_message_failure!(external_error, rejection: nil)
+    rejection ||= 'provider_rejected' if external_error.present? && external_error != 'delivery_unconfirmed'
+    update!(state: 'failed', reason: rejection || 'delivery_unconfirmed', operation_key: rejection ? nil : operation_key)
+  end
+
   private
 
   def public_fields

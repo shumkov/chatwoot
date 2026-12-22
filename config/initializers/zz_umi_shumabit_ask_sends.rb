@@ -17,6 +17,7 @@ Rails.application.config.to_prepare do
     Base::SendOnChannelService => [transports::Base, :perform],
     Whatsapp::Providers::BaseService => [transports::WhatsappProvider, :process_response],
     ConversationReplyMailer => [Umi::Shumabit::AskSendMailer, :email_reply],
+    Api::V1::Accounts::Conversations::MessagesController => [Umi::Shumabit::AskSendRetryGuard, :retry],
     SendReplyJob => [Umi::Shumabit::AskSendJobRouting, :perform]
   }.each do |klass, (patch, method)|
     raise "UMI Ask sends: #{klass}##{method} changed" unless klass.method_defined?(method)

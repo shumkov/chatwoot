@@ -36,6 +36,33 @@ RSpec.describe 'Shumabit Ask sends', type: :request do
     expect(response).to have_http_status(:forbidden)
   end
 
+  it 'refuses native Retry before it resets a failed Ask message or enqueues a job', :aggregate_failures do
+    request_ask.call(:post, path, payload)
+    message = Message.find(response.parsed_body.fetch('message_id'))
+    row = Umi::AskSend.find_by!(message_id: message.id)
+    row.update!(state: 'failed', reason: 'provider_rejected', operation_key: nil)
+    Messages::StatusUpdateService.new(message, 'failed', 'provider_rejected').perform
+    operator = create(:user, account: account, role: :administrator)
+    retry_path = "/api/v1/accounts/#{account.id}/conversations/#{message.conversation.display_id}/messages/#{message.id}/retry"
+    allow(SendReplyJob).to receive(:perform_later)
+
+    post retry_path, headers: operator.create_new_auth_token, as: :json
+
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(message.reload).to have_attributes(status: 'failed', external_error: 'provider_rejected')
+    expect(SendReplyJob).not_to have_received(:perform_later)
+  end
+
+  ['{{contact.name}}', '{% if true %}x{% endif %}'].each do |syntax|
+    it "refuses Liquid syntax in both preview and submit for #{syntax}" do
+      approval = payload.merge(body: "Hello #{syntax}")
+      request_ask.call(:post, path, approval.merge(dry_run: true))
+      expect(response.parsed_body).to include('state' => 'refused', 'reason' => 'text_check')
+      request_ask.call(:post, path, approval)
+      expect(response.parsed_body).to include('state' => 'refused', 'reason' => 'text_check')
+    end
+  end
+
   it 'previews and refuses Shopify links without building messages, touching Redis or enqueuing delivery', :aggregate_failures do
     payload
     bridge
@@ -190,6 +217,13 @@ RSpec.describe 'Shumabit Ask sends', type: :request do
       expect(response.parsed_body['state']).to eq('pending')
       request_ask.call(:post, path, reply_payload.merge(go_ref: 'ask:More'))
       expect(response.parsed_body['reason']).to eq('already_used')
+    end
+
+    %w[_x_ ~x~ ~~x~~].each do |text|
+      it "refuses Messenger client formatting for #{text}" do
+        request_ask.call(:post, path, reply_payload.merge(dry_run: true, body: text))
+        expect(response.parsed_body).to include('state' => 'refused', 'reason' => 'rendered_text_changed')
+      end
     end
 
     it 'refuses changed member bytes and a Markdown rendering mismatch', :aggregate_failures do

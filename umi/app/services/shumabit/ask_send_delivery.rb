@@ -15,6 +15,7 @@ class Umi::Shumabit::AskSendDelivery
       reason = claim_refusal
       if reason
         row.update!(state: 'failed', reason: reason, operation_key: nil)
+        Messages::StatusUpdateService.new(@message, 'failed', reason).perform unless reason == 'message_missing'
         next false
       end
 
@@ -24,12 +25,12 @@ class Umi::Shumabit::AskSendDelivery
   end
 
   def record_result!(proof, rejection:)
-    @message.reload
     row.with_lock do
       next unless row.state == 'claimed'
 
+      @message.reload
       if rejection || @message.failed?
-        row.update!(state: 'failed', reason: rejection || 'delivery_unconfirmed', operation_key: rejection ? nil : row.operation_key)
+        row.record_message_failure!(@message.external_error, rejection: rejection)
       elsif proof
         row.update!(state: 'sent', proof: proof, sent_at: Time.current)
       end
@@ -39,7 +40,15 @@ class Umi::Shumabit::AskSendDelivery
   def unconfirmed!(error)
     Rails.logger.error("[umi-ask-send] delivery_unconfirmed ask_send_id=#{row.id} error_class=#{error.class}")
     row.with_lock do
-      row.update!(state: 'failed', reason: 'delivery_unconfirmed') if row.state == 'claimed'
+      next unless row.state == 'claimed'
+
+      message = Message.find_by(id: row.message_id)
+      if message&.failed? && message.external_error.present?
+        row.record_message_failure!(message.external_error)
+      else
+        row.record_message_failure!(nil)
+        Messages::StatusUpdateService.new(message, 'failed', row.reason).perform if message
+      end
     end
   end
 

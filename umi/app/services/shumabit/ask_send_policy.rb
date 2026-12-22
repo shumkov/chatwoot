@@ -42,7 +42,7 @@ module Umi::Shumabit::AskSendPolicy
   def text_refusal(body, inbox)
     return 'text_check' unless body.is_a?(String)
     return 'store_url' if body.include?('http://') || Umi::Shopify::MessageOrderLinkable::STORE_URL.match?(body)
-    return 'text_check' if body.match?(/[\x00-\x08\x0B-\x1F\x7F]/) || Umi::Conversations::StaffCommandReplyGuard::COMMAND.match?(body)
+    return 'text_check' if body.match?(/[\x00-\x08\x0B-\x1F\x7F]|\{[{%]/) || Umi::Conversations::StaffCommandReplyGuard::COMMAND.match?(body)
 
     loader = Umi::ShumabitReply::Loader
     profile = inbox.channel_type == 'Channel::Instagram' ? 'Channel::FacebookPage' : loader.channel_profile(inbox)
@@ -57,9 +57,11 @@ module Umi::Shumabit::AskSendPolicy
 
   def exact_body?(body, inbox, outbound)
     return false unless body == outbound
-    return true unless inbox.whatsapp? || inbox.twilio_whatsapp?
+    return true unless inbox.facebook? || inbox.whatsapp? || inbox.twilio_whatsapp?
 
-    # A WhatsApp client interprets inline Markdown delimiters even when the renderer returns identical bytes.
+    # Messenger and WhatsApp interpret inline delimiters even when the renderer returns identical bytes.
+    return false if body.match?(/~[^~\n]+~/)
+
     Messages::MarkdownRendererService.new(body, 'Channel::Sms').render == body
   end
 
