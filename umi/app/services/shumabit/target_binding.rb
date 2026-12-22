@@ -35,7 +35,27 @@ class Umi::Shumabit::TargetBinding
     @in_reply_to.nil? && @external_id.nil? ? bare : referenced
   end
 
+  # Ask cards can approve an edited reply from a trusted draft without numbered options.
+  def ask_binding(definite_failure_ids)
+    target = notes.last
+    return invalid('no_target') unless latest_reference?(target)
+    return invalid('unsafe_draft') unless safe_reply?(target.marker)
+    return invalid('member_deleted') if @evidence.deleted_member?(target)
+    return invalid('customer_wrote') unless @evidence.seen_digest_matches?(target.marker)
+
+    @public_rows = public_rows.reject { |row| definite_failure_ids.include?(row.id) }
+    bind(target, bare: false)
+  end
+
   private
+
+  def latest_reference?(target)
+    target && target.message.id == @in_reply_to && current?(target)
+  end
+
+  def safe_reply?(marker)
+    marker['safety_flag'] == 'none' && %w[reply still_applies].include?(marker['outcome'])
+  end
 
   def bare
     target = option_notes.last
