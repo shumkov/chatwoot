@@ -38,7 +38,8 @@ module Umi::Shopify::CustomerBinding
     # carries it. Call with the contact's row lock already held.
     def bound_elsewhere?(contact, customer_id)
       lock!(contact.account_id, [customer_id])
-      others = carriers(contact.account_id, [customer_id]).where.not(id: contact.id).pluck(:id)
+      ids = [customer_id, "gid://shopify/Customer/#{customer_id}"]
+      others = carriers(contact.account_id, ids).where.not(id: contact.id).pluck(:id)
       return false if others.empty?
 
       Rails.logger.warn("[umi-customer-binding] contact #{contact.id} not bound to shopify customer #{customer_id}: " \

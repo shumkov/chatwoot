@@ -67,6 +67,27 @@ RSpec.describe 'Numbered approval steps under concurrency', type: :request do
     expect(conversation.messages.where(private: false, message_type: :outgoing).count).to eq(1)
   end
 
+  context 'with a numbered contact save' do
+    let(:approval_text) { '2' }
+    let(:commands) { { 'contact-save' => "/contact-save\nemail: Buyer@Example.Invalid" } }
+    let(:claim_params) { { source_message_id: approval.id, action: 'claim', option: 2 } }
+
+    it 'writes an approved contact save only once across concurrent dispatches' do
+      approval
+      bridge_headers
+      request.call(:post, steps_path, claim_params)
+      allow(Umi::Shumabit::ContactSave).to receive(:perform!).and_call_original
+      path = "#{base_path}/contact_saves"
+      body = { source_message_id: approval.id, selection: { source_message_id: approval.id, option: 2 } }
+
+      results = Array.new(2) { in_thread.call { request.call(:post, path, body) } }.map(&:value)
+
+      expect(results).to eq([[200, { 'status' => 'done', 'result' => { 'contact_id' => contact.id } }]] * 2)
+      expect(Umi::Shumabit::ContactSave).to have_received(:perform!).once
+      expect(contact.reload.email).to eq('buyer@example.invalid')
+    end
+  end
+
   # Serial ids give the order, not commit order: the earlier id commits last, and each binding was computed without
   # seeing the other, so both are valid.
   it 'lets only the earliest valid binding by id own the draft when two approvals commit in reverse order' do

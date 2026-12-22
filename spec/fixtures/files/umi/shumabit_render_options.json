@@ -123,6 +123,28 @@
         ]
       },
       "output": "Numbered actions. To run them, post a private note: 1\n1. Subscribe this email to a restock alert; you confirm the customer asked for it, gave this email, and no partner store has the item:\n    /back-in-stock 45012345678904 buyer@example.invalid\n20 suggested actions were not valid and are not numbered."
+    },
+    {
+      "name": "contact save and customer link",
+      "options": {
+        "version": 1,
+        "contact_id": 55,
+        "tail_message_id": 790,
+        "dropped": 0,
+        "items": [
+          {
+            "kind": "contact-save",
+            "command": "/contact-save\nname: Test Buyer\nemail: buyer@example.invalid\nphone: +66812345678",
+            "sha256": "9a0e2546128f2e6beea8489845e121e52078e6789588ca0cc2685d479741bf47"
+          },
+          {
+            "kind": "customer-link",
+            "command": "/customer-link 7712345678901",
+            "sha256": "89d0b3dd45eb964124c3c7f017701466cdec1e8b6467439720cb35454c4276e5"
+          }
+        ]
+      },
+      "output": "Numbered actions. To run them, post a private note: 1+2\n1. Save these details to the Chatwoot contact:\n    /contact-save\n    name: Test Buyer\n    email: buyer@example.invalid\n    phone: +66812345678\n2. Link this Chatwoot contact to the Shopify customer:\n    /customer-link 7712345678901"
     }
   ],
   "scan": [

@@ -1,0 +1,390 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "matches email alone",
+      "customer_id": "42",
+      "contact": {
+        "email": "buyer@example.invalid"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "buyer@example.invalid",
+        "phone": "+66812345678"
+      },
+      "verdict": "linked"
+    },
+    {
+      "name": "matches phone alone",
+      "customer_id": "42",
+      "contact": {
+        "phone_number": "+66812345678"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "buyer@example.invalid",
+        "phone": "+66812345678"
+      },
+      "verdict": "linked"
+    },
+    {
+      "name": "matches both identifiers",
+      "customer_id": "42",
+      "contact": {
+        "email": "buyer@example.invalid",
+        "phone_number": "+66812345678"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "buyer@example.invalid",
+        "phone": "+66812345678"
+      },
+      "verdict": "linked"
+    },
+    {
+      "name": "holds a mismatching email even when the phone matches",
+      "customer_id": "42",
+      "contact": {
+        "email": "other@example.invalid",
+        "phone_number": "+66812345678"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "buyer@example.invalid",
+        "phone": "+66812345678"
+      },
+      "verdict": "email_differs"
+    },
+    {
+      "name": "holds a mismatching phone even when the email matches",
+      "customer_id": "42",
+      "contact": {
+        "email": "buyer@example.invalid",
+        "phone_number": "+66812345999"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "buyer@example.invalid",
+        "phone": "+66812345678"
+      },
+      "verdict": "phone_differs"
+    },
+    {
+      "name": "holds when the contact has no identifier",
+      "customer_id": "42",
+      "contact": {},
+      "shopify_customer": {
+        "id": 42,
+        "email": "buyer@example.invalid",
+        "phone": "+66812345678"
+      },
+      "verdict": "no_identifier"
+    },
+    {
+      "name": "holds when Shopify has no email required by the contact",
+      "customer_id": "42",
+      "contact": {
+        "email": "buyer@example.invalid",
+        "phone_number": "+66812345678"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "phone": "+66812345678"
+      },
+      "verdict": "s_missing_identifier"
+    },
+    {
+      "name": "holds when Shopify has no phone required by the contact",
+      "customer_id": "42",
+      "contact": {
+        "email": "buyer@example.invalid",
+        "phone_number": "+66812345678"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "buyer@example.invalid"
+      },
+      "verdict": "s_missing_identifier"
+    },
+    {
+      "name": "holds when Shopify is unreadable",
+      "customer_id": "42",
+      "contact": {
+        "email": "buyer@example.invalid",
+        "phone_number": "+66812345678"
+      },
+      "shopify_customer": null,
+      "verdict": "customer_unreadable"
+    },
+    {
+      "name": "holds when Shopify returns a different customer",
+      "customer_id": "42",
+      "contact": {
+        "email": "buyer@example.invalid",
+        "phone_number": "+66812345678"
+      },
+      "shopify_customer": {
+        "id": 420,
+        "email": "buyer@example.invalid",
+        "phone": "+66812345678"
+      },
+      "verdict": "customer_unreadable"
+    },
+    {
+      "name": "holds a normalized email on another contact",
+      "customer_id": "42",
+      "contact": {
+        "email": "buyer@example.invalid",
+        "phone_number": "+66812345678"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "buyer@example.invalid",
+        "phone": "+66812345678"
+      },
+      "other_contacts": [
+        {
+          "email": " BUYER@Example.Invalid "
+        }
+      ],
+      "verdict": "identifier_in_use"
+    },
+    {
+      "name": "holds a Shopify phone on another contact even if the approved contact lacks it",
+      "customer_id": "42",
+      "contact": {
+        "email": "buyer@example.invalid"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "buyer@example.invalid",
+        "phone": "+66812345678"
+      },
+      "other_contacts": [
+        {
+          "phone_number": "+66812345678"
+        }
+      ],
+      "verdict": "identifier_in_use"
+    },
+    {
+      "name": "holds when identifiers are split across several contacts",
+      "customer_id": "42",
+      "contact": {
+        "email": "buyer@example.invalid",
+        "phone_number": "+66812345678"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "buyer@example.invalid",
+        "phone": "+66812345678"
+      },
+      "other_contacts": [
+        {
+          "email": "BUYER@EXAMPLE.INVALID"
+        },
+        {
+          "phone_number": "+66812345678"
+        }
+      ],
+      "verdict": "identifier_in_use"
+    },
+    {
+      "name": "holds an existing link to the same customer",
+      "customer_id": "42",
+      "contact": {
+        "email": "buyer@example.invalid",
+        "phone_number": "+66812345678",
+        "additional_attributes": {
+          "shopify_customer_id": "42"
+        }
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "buyer@example.invalid",
+        "phone": "+66812345678"
+      },
+      "verdict": "already_linked"
+    },
+    {
+      "name": "holds an existing link to a different customer",
+      "customer_id": "42",
+      "contact": {
+        "email": "buyer@example.invalid",
+        "phone_number": "+66812345678",
+        "additional_attributes": {
+          "shopify_customer_id": 77
+        }
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "buyer@example.invalid",
+        "phone": "+66812345678"
+      },
+      "verdict": "already_linked"
+    },
+    {
+      "name": "holds when a different contact with no common identifier carries the customer",
+      "customer_id": "42",
+      "contact": {
+        "email": "buyer@example.invalid",
+        "phone_number": "+66812345678"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "buyer@example.invalid",
+        "phone": "+66812345678"
+      },
+      "other_contacts": [
+        {
+          "additional_attributes": {
+            "shopify_customer_id": 42
+          }
+        }
+      ],
+      "verdict": "customer_bound_elsewhere"
+    },
+    {
+      "name": "holds when a different contact stores the bound customer as a GID",
+      "customer_id": "42",
+      "contact": {
+        "email": "buyer@example.invalid",
+        "phone_number": "+66812345678"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "buyer@example.invalid",
+        "phone": "+66812345678"
+      },
+      "other_contacts": [
+        {
+          "additional_attributes": {
+            "shopify_customer_id": "gid://shopify/Customer/42"
+          }
+        }
+      ],
+      "verdict": "customer_bound_elsewhere"
+    },
+    {
+      "name": "holds a redacted contact",
+      "customer_id": "42",
+      "contact": {
+        "email": "buyer@example.invalid",
+        "phone_number": "+66812345678",
+        "additional_attributes": {
+          "umi_profile_redacted": true
+        }
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "buyer@example.invalid",
+        "phone": "+66812345678"
+      },
+      "verdict": "redacted"
+    },
+    {
+      "name": "normalizes email like Ruby strip and downcase",
+      "customer_id": "42",
+      "contact": {
+        "email": " BuYeR@Example.INVALID\t"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "\tBuyer@EXAMPLE.Invalid ",
+        "phone": "+66812345678"
+      },
+      "verdict": "linked"
+    },
+    {
+      "name": "uses the valid default address phone when the top-level phone is local",
+      "customer_id": "42",
+      "contact": {
+        "phone_number": "+66812345678"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "phone": "0812345678",
+        "default_address": {
+          "phone": " +66812345678 "
+        }
+      },
+      "verdict": "linked"
+    },
+    {
+      "name": "holds a local Shopify phone without an E.164 default address",
+      "customer_id": "42",
+      "contact": {
+        "phone_number": "+66812345678"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "phone": "0812345678"
+      },
+      "verdict": "s_missing_identifier"
+    },
+    {
+      "name": "does not reinterpret a local contact phone",
+      "customer_id": "42",
+      "contact": {
+        "phone_number": "0812345678"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "buyer@example.invalid",
+        "phone": "+66812345678"
+      },
+      "verdict": "phone_differs"
+    },
+    {
+      "name": "holds when the Shopify email format is invalid",
+      "customer_id": "42",
+      "contact": {
+        "email": "buyer@example.invalid"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "Buyer @Example.Invalid",
+        "phone": "+66812345678"
+      },
+      "verdict": "s_missing_identifier"
+    },
+    {
+      "name": "rejects a NUL inside a Shopify email",
+      "customer_id": "42",
+      "contact": {
+        "email": "buyer@example.invalid"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "Bu\u0000yer@Example.Invalid",
+        "phone": "+66812345678"
+      },
+      "verdict": "s_missing_identifier"
+    },
+    {
+      "name": "normalizes Unicode email case per code point",
+      "customer_id": "42",
+      "contact": {
+        "email": "ΟΣ@example.invalid"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "οσ@example.invalid"
+      },
+      "verdict": "linked"
+    },
+    {
+      "name": "keeps a non-breaking space in the email identifier",
+      "customer_id": "42",
+      "contact": {
+        "email": " buyer@example.invalid"
+      },
+      "shopify_customer": {
+        "id": 42,
+        "email": "buyer@example.invalid",
+        "phone": "+66812345678"
+      },
+      "verdict": "email_differs"
+    }
+  ]
+}

@@ -4,9 +4,9 @@
 # the options; the display is checked to equal what they render, so what runs is what the operator read. The bridge
 # implements the same rules and the same renderer, pinned by one shared fixture.
 module Umi::Shumabit::SelectionOptions # rubocop:disable Metrics/ModuleLength
-  KINDS = %w[reply send-product draft-order-create draft-order-preview payment-qr back-in-stock gift-card-preview].freeze
+  KINDS = %w[reply send-product draft-order-create draft-order-preview payment-qr back-in-stock gift-card-preview contact-save customer-link].freeze
   # Chatwoot checks the outcome of these itself; the others are verified only by the bridge.
-  CHATWOOT_VERIFIED = %w[reply send-product draft-order-create].freeze
+  CHATWOOT_VERIFIED = %w[reply send-product draft-order-create contact-save customer-link].freeze
   COMMERCE_KINDS = %w[send-product draft-order-create draft-order-preview payment-qr].freeze
   DRAFT_KINDS = %w[draft-order-create draft-order-preview].freeze
   KEYS = %w[version contact_id tail_message_id dropped items].freeze
@@ -20,7 +20,9 @@ module Umi::Shumabit::SelectionOptions # rubocop:disable Metrics/ModuleLength
     'payment-qr' => 'Prepare this payment QR privately; you confirm the terms are final:',
     'back-in-stock' => 'Subscribe this email to a restock alert; you confirm the customer asked for it, gave this email, ' \
                        'and no partner store has the item:',
-    'gift-card-preview' => 'Preview this gift card order; you confirm every field came from the customer:'
+    'gift-card-preview' => 'Preview this gift card order; you confirm every field came from the customer:',
+    'contact-save' => 'Save these details to the Chatwoot contact:',
+    'customer-link' => 'Link this Chatwoot contact to the Shopify customer:'
   }.freeze
   # Checked case-insensitively, line by line, in the head of the note and in the reply. A line that is a bare selection
   # surrounded only by literal spaces could be read as an approval; prose such as `1. First step` is not.
@@ -91,7 +93,13 @@ module Umi::Shumabit::SelectionOptions # rubocop:disable Metrics/ModuleLength
     when %r{\A/payment-qr (?:draft|order):[1-9]\d*\z} then 'payment-qr'
     when %r{\A/back-in-stock } then back_in_stock_kind(command)
     when %r{\A/gift-card preview\n} then gift_card_kind(command)
+    else contact_kind(command)
     end
+  end
+
+  def contact_kind(command)
+    return 'customer-link' if command.match?(%r{\A/customer-link [1-9]\d*\z})
+    return 'contact-save' if command.start_with?("/contact-save\n") && Umi::Shumabit::ContactSave.parse(command)
   end
 
   def send_product_kind(command)
