@@ -42,6 +42,16 @@ class Umi::ShumabitReply::Evidence
       Digest::SHA256.hexdigest("assist-seen-v1:#{ids.uniq.sort.join(',')}")
     end
 
+    # Numbered selection checks all public changes beyond the tail, including failed replies and substantive
+    # templates. A day/night wait acknowledgement leaves the draft's turn open.
+    def selection_freshness_candidate?(message)
+      return false if message.private? || message.activity?
+      return true unless message.template?
+
+      marker = message.content_attributes[Umi::CustomerAcknowledgement::MARKER]
+      !(marker.is_a?(Hash) && %w[day night].include?(marker['mode']) && !marker.key?('segment'))
+    end
+
     # A missing contact counts as redacted. Otherwise the flag is read with JavaScript truthiness, as the bridge's
     # assist snapshot reads it.
     def redacted?(contact)

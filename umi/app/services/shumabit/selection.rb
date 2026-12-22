@@ -357,17 +357,21 @@ class Umi::Shumabit::Selection # rubocop:disable Metrics/ClassLength
       message.content_attributes['deleted'] != true && message.created_at.to_i > after
   end
 
-  # The public tail is still the draft's, or one of this approval's own results, and every public message after the
-  # draft's tail is one of them.
+  # The tail must match the draft's anchor or an earlier result of this approval. Only its own results may count
+  # as public changes after the anchor.
   def tail!(options, record) # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
     own = Array(record&.dig('steps')).flat_map { |_, step| Array(step.is_a?(Hash) ? step.dig('result', 'message_ids') : nil) }
     tail = @evidence.tail
     anchor = @evidence.message(options['tail_message_id'])
     held!(:conversation_changed) unless tail && anchor && (tail.id == anchor.id || own.include?(tail.id))
 
-    later = @conversation.messages.where(private: false).where.not(message_type: :activity).where(created_at: anchor.created_at.change(usec: 0)..)
-                         .pluck(:id, :created_at).select { |id, created_at| ([created_at.to_i, id] <=> order_key(anchor)) == 1 }
-    held!(:conversation_changed) unless later.all? { |id, _| own.include?(id) }
+    recent = @conversation.messages.where(private: false).where.not(message_type: :activity)
+                          .where(created_at: anchor.created_at.change(usec: 0)..)
+                          .select(:id, :created_at, :private, :message_type, :content_attributes)
+    changed = recent.any? do |row|
+      after?(row, anchor) && own.exclude?(row.id) && Umi::ShumabitReply::Evidence.selection_freshness_candidate?(row)
+    end
+    held!(:conversation_changed) if changed
   end
 
   def active?(kind)

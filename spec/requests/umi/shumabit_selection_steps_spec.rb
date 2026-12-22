@@ -155,6 +155,74 @@ RSpec.describe 'Numbered approval steps', type: :request do
   end
 
   describe 'freshness' do
+    %w[day night].each do |mode|
+      context "with a #{mode} wait acknowledgement" do
+        let(:approval_text) { '1' }
+        let(:acknowledgement) do
+          create(:message, account: account, inbox: inbox, conversation: conversation, sender: nil, message_type: :template,
+                           content_attributes: { 'umi_customer_acknowledgement' => { 'mode' => mode, 'first_message_id' => incoming.id } })
+        end
+
+        it 'binds a bare approval after the acknowledgement follows the draft' do
+          draft
+          acknowledgement
+
+          expect(approval.content_attributes['umi_selection_binding']).to include('draft_note_id' => draft.id)
+        end
+
+        it 'claims a bound reply after the acknowledgement follows the public tail' do
+          approval
+          acknowledgement
+          claim.call
+
+          expect(response).to have_http_status(:ok), response.body
+          expect(record.call.dig('steps', '1', 'state')).to eq('claimed')
+        end
+
+        it 'keeps an earlier unused draft in the same turn across the acknowledgement' do
+          draft
+          acknowledgement
+          create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, private: true, message_type: :outgoing,
+                           content: draft_content, content_attributes: { 'shumabit_bridge' => true, 'shumabit_draft' => marker })
+
+          expect(approval.content_attributes['umi_selection_binding']).to eq('invalid' => 'ambiguous_target')
+        end
+      end
+    end
+
+    context 'with a collaboration reply' do
+      let(:collaboration_reply) do
+        create(:message, account: account, inbox: inbox, conversation: conversation, sender: bridge, message_type: :template,
+                         content_attributes: { 'umi_customer_acknowledgement' => { 'segment' => 'collaboration_request',
+                                                                                   'source_message_id' => incoming.id } })
+      end
+
+      it 'makes a preceding draft stale at binding' do
+        draft
+        collaboration_reply
+
+        expect(approval.content_attributes['umi_selection_binding']).to eq('invalid' => 'stale_target')
+      end
+
+      it 'holds an existing approval at claim time' do
+        approval
+        collaboration_reply
+        claim.call
+
+        expect(held_reason.call).to eq('conversation_changed')
+      end
+    end
+
+    it 'binds and claims across private staff notes and activity rows' do
+      draft
+      create(:message, account: account, inbox: inbox, conversation: conversation, sender: staff, private: true, message_type: :outgoing)
+      create(:message, account: account, inbox: inbox, conversation: conversation, sender: nil, message_type: :activity)
+      claim.call
+
+      expect(approval.content_attributes['umi_selection_binding']).to include('draft_note_id' => draft.id)
+      expect(response).to have_http_status(:ok), response.body
+    end
+
     it 'holds a new customer message, a deleted member and a covered message that is not a customer message' do
       approval
       create(:message, account: account, inbox: inbox, conversation: conversation, sender: contact, message_type: :incoming, content: 'And L?')
