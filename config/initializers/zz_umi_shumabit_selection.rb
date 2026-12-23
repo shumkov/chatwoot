@@ -17,6 +17,7 @@ Rails.application.routes.append do
     post '/contact_saves', to: 'umi/shumabit/contact_actions#create', defaults: { kind: 'contact-save' }
     get '/customer_links', to: 'umi/shumabit/contact_actions#show', defaults: { kind: 'customer-link' }
     post '/customer_links', to: 'umi/shumabit/contact_actions#create', defaults: { kind: 'customer-link' }
+    post '/recruitment_topic', to: 'umi/shumabit/recruitment_topics#create'
   end
 end
 
