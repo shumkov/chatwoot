@@ -7,7 +7,9 @@ RSpec.describe Umi::Funnel::LegacyCleanup do
   let!(:contact) { create(:contact, account: account, custom_attributes: { 'shopify_summary' => 'old', 'keep' => 'yes' }) }
   let!(:conversation) { create(:conversation, account: account, contact: contact, status: :resolved) }
   let(:directory) { Dir.mktmpdir('cleanup') }
-  let(:cleanup) { described_class.new(root: directory) }
+  # Resolve the live constant so mocks reach callers after a Rails reload.
+  let(:cleanup_class) { 'Umi::Funnel::LegacyCleanup'.constantize }
+  let(:cleanup) { cleanup_class.new(root: directory) }
 
   before do
     allow(Umi::Funnel::ConversationClassifier).to receive(:mode).and_return('shadow')
@@ -89,7 +91,7 @@ RSpec.describe Umi::Funnel::LegacyCleanup do
   end
 
   it 'prunes recovery even when all funnel accounts are disabled' do
-    allow(described_class).to receive(:new).and_return(cleanup)
+    allow(cleanup_class).to receive(:new).and_return(cleanup)
     allow(Umi::Funnel::Configuration).to receive(:account_ids).and_return([])
     expect(cleanup).to receive(:prune)
     Umi::Funnel::ReconcileJob.perform_now
@@ -97,9 +99,9 @@ RSpec.describe Umi::Funnel::LegacyCleanup do
 
   it 'erases recovery files and the unverified private note at customer erasure' do
     cleanup.inventory
-    allow(described_class).to receive(:root).and_return(Pathname(directory))
+    allow(cleanup_class).to receive(:root).and_return(Pathname(directory))
     note = create(:message, conversation: conversation, account: account, private: true,
-                            content_attributes: { described_class::NOTE_MARKER => described_class.note_marker(contact) })
+                            content_attributes: { cleanup_class::NOTE_MARKER => cleanup_class.note_marker(contact) })
     contact.with_lock { Umi::Funnel::Privacy.redact_contact!(contact) }
     expect(Dir.glob(File.join(directory, 'contact-*.json'))).to be_empty
     expect(Message.exists?(note.id)).to be(false)
@@ -140,7 +142,7 @@ RSpec.describe Umi::Funnel::LegacyCleanup do
     notes = chat.messages.where(private: true).to_a
     expect(notes.size).to eq(1)
     expect(notes.first.content).to include('Unverified legacy Shopify context; not a confirmed customer/order link.')
-    expect(notes.first.content_attributes[described_class::NOTE_MARKER]).to eq(described_class.note_marker(unmatched))
+    expect(notes.first.content_attributes[cleanup_class::NOTE_MARKER]).to eq(cleanup_class.note_marker(unmatched))
     expect(unmatched.reload.additional_attributes).not_to have_key('shopify_customer_id')
   end
 
@@ -199,7 +201,7 @@ RSpec.describe Umi::Funnel::LegacyCleanup do
 
   it 'erases interrupted private snapshots immediately without removing another contact file' do
     cleanup.inventory
-    allow(described_class).to receive(:root).and_return(Pathname(directory))
+    allow(cleanup_class).to receive(:root).and_return(Pathname(directory))
     interrupted = File.join(directory, ".contact-#{contact.id}-123-dead.tmp")
     other = File.join(directory, ".contact-#{contact.id}9-123-dead.tmp")
     File.write(interrupted, 'private before image')
@@ -216,11 +218,11 @@ RSpec.describe Umi::Funnel::LegacyCleanup do
     cleanup.apply
     note = chat.messages.where(private: true).first
     other = create(:message, conversation: chat, account: account, private: true,
-                             content_attributes: { described_class::NOTE_MARKER => {
-                               'migration' => described_class::MIGRATION, 'account_id' => account.id, 'contact_id' => contact.id
+                             content_attributes: { cleanup_class::NOTE_MARKER => {
+                               'migration' => cleanup_class::MIGRATION, 'account_id' => account.id, 'contact_id' => contact.id
                              } })
     chat.update_columns(contact_id: contact.id)
-    allow(described_class).to receive(:root).and_return(Pathname(directory))
+    allow(cleanup_class).to receive(:root).and_return(Pathname(directory))
     source.with_lock { Umi::Funnel::Privacy.redact_contact!(source) }
     expect(Message.exists?(note.id)).to be(false)
     expect(Message.exists?(other.id)).to be(true)

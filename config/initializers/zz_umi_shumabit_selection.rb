@@ -13,6 +13,10 @@ Rails.application.routes.append do
     post '/selection_steps', to: 'umi/shumabit/selection_steps#create'
     get '/replies', to: 'umi/shumabit/replies#show'
     post '/replies', to: 'umi/shumabit/replies#create'
+    get '/contact_saves', to: 'umi/shumabit/contact_actions#show', defaults: { kind: 'contact-save' }
+    post '/contact_saves', to: 'umi/shumabit/contact_actions#create', defaults: { kind: 'contact-save' }
+    get '/customer_links', to: 'umi/shumabit/contact_actions#show', defaults: { kind: 'customer-link' }
+    post '/customer_links', to: 'umi/shumabit/contact_actions#create', defaults: { kind: 'customer-link' }
   end
 end
 

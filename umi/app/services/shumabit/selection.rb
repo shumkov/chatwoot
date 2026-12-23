@@ -44,7 +44,19 @@ class Umi::Shumabit::Selection # rubocop:disable Metrics/ClassLength
     'payload_invalid' => 'Held: the request carries fields a numbered step does not allow.',
     'product_mismatch' => 'Held: the product facts differ from the current Shopify product.',
     'not_sellable_online' => 'Held: the product is not sellable online.',
-    'shopify_unavailable' => 'Held: Shopify could not be read; nothing was sent.'
+    'shopify_unavailable' => 'Held: Shopify could not be read; nothing was sent.',
+    'name_conflict' => 'Held: the contact already has a different name.',
+    'email_conflict' => 'Held: the contact already has a different email.',
+    'phone_conflict' => 'Held: the contact already has a different phone.',
+    'identifier_in_use' => 'Held: another contact in this account already has one of these identifiers.',
+    'redacted' => 'Held: the contact was redacted.',
+    'already_linked' => 'Held: the contact already has a Shopify customer link.',
+    'customer_bound_elsewhere' => 'Held: another contact already links to this Shopify customer.',
+    'customer_unreadable' => 'Held: Shopify did not return the requested customer.',
+    'no_identifier' => 'Held: the contact has no email or phone to verify.',
+    's_missing_identifier' => 'Held: Shopify lacks an identifier needed to verify the contact.',
+    'email_differs' => 'Held: the contact email differs from Shopify.',
+    'phone_differs' => 'Held: the contact phone differs from Shopify.'
   }.freeze
 
   class Held < StandardError
@@ -203,7 +215,7 @@ class Umi::Shumabit::Selection # rubocop:disable Metrics/ClassLength
       step = verify!(option)
       held!(:not_claimed) unless kinds.include?(step.kind)
 
-      yield step
+      yield step, @contact
     end
   end
 

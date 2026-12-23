@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 class Umi::Shopify::ManualLinkService
-  # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity
   def self.link_customer(contact, customer)
     contact.with_lock do
       raise Umi::Shopify::CommerceError, 'redacted' if contact.additional_attributes['umi_profile_redacted']
@@ -14,13 +13,36 @@ class Umi::Shopify::ManualLinkService
           Umi::ConversationEvent.exists?(contact_id: contact.id, event_type: 'order_paid', redacted_at: nil))
         raise Umi::Shopify::CommerceError, 'customer_in_use'
       end
-      raise Umi::Shopify::CommerceError, 'customer_bound_elsewhere' if Umi::Shopify::CustomerBinding.bound_elsewhere?(contact, customer.fetch('id'))
 
-      attributes = contact.additional_attributes.except(*Umi::Shopify::CustomerContactMapper::SHOPIFY_KEYS)
-      contact.update!(additional_attributes: attributes.merge('shopify_customer_id' => customer.fetch('id')))
+      contact.update!(additional_attributes: customer_link_attributes!(contact, customer.fetch('id')))
     end
   end
-  # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity
+
+  def self.link_customer_once(contact, customer_id)
+    contact.with_lock do
+      raise Umi::Shopify::CommerceError, 'redacted' if Umi::ShumabitReply::Evidence.redacted?(contact)
+
+      linked = contact.additional_attributes['shopify_customer_id']
+      raise Umi::Shopify::CommerceError, 'already_linked' unless linked.nil? || linked == ''
+
+      customer = Umi::Shopify::CustomerIdentity.read!(contact.account_id, customer_id)
+      identifiers = Umi::Shopify::CustomerIdentity.prove!(contact, customer)
+      attributes = customer_link_attributes!(contact, customer_id)
+      raise Umi::Shopify::CommerceError, 'identifier_in_use' if Umi::Shopify::CustomerIdentity.identifier_in_use?(contact, **identifiers)
+
+      # Binding verifies existing identifiers. Contact validation would rewrite a historical email or reject it for padding.
+      contact.additional_attributes = attributes
+      contact.save!(validate: false)
+    end
+  end
+
+  def self.customer_link_attributes!(contact, customer_id)
+    raise Umi::Shopify::CommerceError, 'customer_bound_elsewhere' if Umi::Shopify::CustomerBinding.bound_elsewhere?(contact, customer_id)
+
+    contact.additional_attributes.except(*Umi::Shopify::CustomerContactMapper::SHOPIFY_KEYS).merge('shopify_customer_id' => customer_id)
+  end
+
+  private_class_method :customer_link_attributes!
 
   def initialize(conversation:, actor:)
     @conversation = conversation

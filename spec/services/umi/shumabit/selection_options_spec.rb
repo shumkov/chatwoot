@@ -62,6 +62,21 @@ RSpec.describe Umi::Shumabit::SelectionOptions do
       .each { |text| expect(described_class.command_kind(text)).to be_nil, text }
   end
 
+  it 'parses only canonical contact fields and a positive decimal customer id' do
+    expect(described_class.command_kind("/contact-save\nname: Test Buyer")).to eq('contact-save')
+    expect(described_class.command_kind("/contact-save\nemail: Buyer@Example.Invalid\nphone: +66812345678")).to eq('contact-save')
+    expect(described_class.command_kind('/customer-link 7712345678901')).to eq('customer-link')
+
+    [
+      '/contact-save', "/contact-save\nname: ", "/contact-save\n  name: Test", "/contact-save\nname: Test\n",
+      "/contact-save\nname: #{'x' * 256}", "/contact-save\nname: One\nname: Two", "/contact-save\nname: Proposed actions",
+      "/contact-save\nshipping: 123 Main", "/contact-save\nphone: 0812345678", "/contact-save\nphone: +66812345678 ",
+      "/contact-save\nemail: test @example.invalid", "/contact-save\nemail: test@@example.invalid",
+      "/contact-save\nemail: tes\0t@example.invalid", "/contact-save\r\nname: Test", "/contact-save\nname: Text\u2028extra",
+      '/customer-link 0', '/customer-link 042', '/customer-link 42 name', '/customer-link gid://shopify/Customer/42', "/customer-link 42\n"
+    ].each { |command| expect(described_class.command_kind(command)).to be_nil, command.inspect }
+  end
+
   it 'checks the whole display against the options and refuses reserved labels in the head or the reply' do
     tail = "Reply to send:\n#{reply}\n\n#{described_class.render_options(options)}"
     expect(described_class.display_valid?("Shumabit draft\n\n#{tail}", marker)).to be(true)
