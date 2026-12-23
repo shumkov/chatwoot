@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_09_30_000000) do
+ActiveRecord::Schema[7.1].define(version: 2026_12_22_000000) do
   # These extensions should be enabled to support this database
   enable_extension "pg_stat_statements"
   enable_extension "pg_trgm"
@@ -1404,6 +1404,32 @@ ActiveRecord::Schema[7.1].define(version: 2026_09_30_000000) do
     t.string "icon_color", default: ""
     t.index ["account_id"], name: "index_teams_on_account_id"
     t.index ["name", "account_id"], name: "index_teams_on_name_and_account_id", unique: true
+  end
+
+  create_table "umi_ask_sends", force: :cascade do |t|
+    t.bigint "account_id", null: false
+    t.string "go_ref", null: false
+    t.string "fingerprint"
+    t.string "operation_key"
+    t.string "state", null: false
+    t.string "reason"
+    t.jsonb "proof", default: {}, null: false
+    t.bigint "message_id"
+    t.bigint "conversation_id"
+    t.bigint "contact_id"
+    t.bigint "inbox_id"
+    t.string "channel_type"
+    t.string "content_sha256"
+    t.string "recipient"
+    t.string "subject"
+    t.datetime "sent_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["account_id", "created_at"], name: "index_umi_ask_sends_on_created_messages", where: "(message_id IS NOT NULL)"
+    t.index ["account_id", "sent_at"], name: "index_umi_ask_sends_on_sent", where: "((state)::text = 'sent'::text)"
+    t.index ["go_ref"], name: "index_umi_ask_sends_on_go_ref", unique: true
+    t.index ["message_id"], name: "index_umi_ask_sends_on_message_id", unique: true
+    t.index ["operation_key"], name: "index_umi_ask_sends_on_operation_key", unique: true
   end
 
   create_table "umi_conversation_events", force: :cascade do |t|
