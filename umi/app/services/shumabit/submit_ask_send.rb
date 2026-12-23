@@ -69,7 +69,9 @@ class Umi::Shumabit::SubmitAskSend
                            inbox_id: target.inbox.id, contact_id: target.contact.id)
       conversation = target.create_conversation!
       message = create_message!(conversation, target.inbox)
-      row.update!(conversation_id: conversation.id, message_id: message.id, channel_type: Umi::Shumabit::AskSendPolicy.transport(conversation))
+      attributes = { conversation_id: conversation.id, message_id: message.id, channel_type: Umi::Shumabit::AskSendPolicy.transport(conversation) }
+      attributes.merge!(state: 'sent', proof: { type: Umi::AskSend::WEB_WIDGET_SAVED }, sent_at: Time.current) if target.inbox.web_widget?
+      row.update!(attributes)
       row.receipt
     end
   end
@@ -78,7 +80,7 @@ class Umi::Shumabit::SubmitAskSend
     body = @payload.fetch('body')
     message = conversation.messages.create!(account: @account, inbox: inbox, sender: @sender, content: body,
                                             message_type: :outgoing, content_type: :text, private: false)
-    outbound = inbox.email? ? message.content : message.outgoing_content
+    outbound = inbox.email? || inbox.web_widget? ? message.content : message.outgoing_content
     if message.content != body || !Umi::Shumabit::AskSendPolicy.exact_body?(body, inbox, outbound)
       raise Umi::Shumabit::AskSendTarget::Refused, 'rendered_text_changed'
     end

@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 class Umi::AskSend < ApplicationRecord
+  WEB_WIDGET_SAVED = 'web_widget_saved'
+
   self.table_name = 'umi_ask_sends'
 
   validates :state, inclusion: { in: %w[pending claimed sent failed refused fenced] }
@@ -10,10 +12,18 @@ class Umi::AskSend < ApplicationRecord
   end
 
   def reconciliation_receipt(message_attributes)
-    public_fields.merge(deleted: message_attributes.nil? || message_attributes['deleted'] == true)
+    fields = web_widget_saved? ? receipt : public_fields
+    fields.merge(deleted: message_attributes.nil? || message_attributes['deleted'] == true)
+  end
+
+  def web_widget_saved?
+    proof['type'] == WEB_WIDGET_SAVED
   end
 
   def record_message_failure!(external_error, rejection: nil)
+    # The widget receipt proves a committed message even when a subsequent notification fails.
+    return if web_widget_saved?
+
     rejection ||= 'provider_rejected' if external_error.present? && external_error != 'delivery_unconfirmed'
     update!(state: 'failed', reason: rejection || 'delivery_unconfirmed', operation_key: rejection ? nil : operation_key)
   end
