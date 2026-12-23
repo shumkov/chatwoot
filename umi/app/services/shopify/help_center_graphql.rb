@@ -13,10 +13,12 @@ class Umi::Shopify::HelpCenterGraphql
   # every caller as "Shopify has nothing", which is indistinguishable from a
   # missing article and would silently strand a translation.
   class QueryFailed < StandardError; end
+  class Throttled < StandardError; end
 
   # The corpus fits in one page many times over. If it ever stops fitting, the
   # articles past the cut would look absent rather than unfetched.
   class TooManyResults < StandardError; end
+  class DuplicateOwnership < StandardError; end
 
   PAGE_SIZE = 250
 
@@ -36,7 +38,11 @@ class Umi::Shopify::HelpCenterGraphql
   def call(query, **variables)
     response = client.query(query: query, variables: variables.presence, response_as_struct: false)
     body = response.body || {}
-    raise QueryFailed, Array(body['errors']).pluck('message').join('; ') if body['errors'].present?
+    errors = Array(body['errors'])
+    if errors.any?
+      error_class = errors.all? { |error| error.dig('extensions', 'code') == 'THROTTLED' } ? Throttled : QueryFailed
+      raise error_class, errors.pluck('message').join('; ')
+    end
 
     body['data'] || {}
   end
@@ -54,12 +60,21 @@ class Umi::Shopify::HelpCenterGraphql
     hook.settings.to_h['scope'].to_s.split(',').map(&:strip).include?(name)
   end
 
+  def articles
+    @articles ||= nodes(ARTICLES_QUERY, 'articles').select { |node| node.dig('blog', 'handle') == blog_handle }
+  end
+
+  def owned_article(chatwoot_id)
+    matches = articles.select { |node| node.dig('metafield', 'value') == chatwoot_id.to_s }
+    raise DuplicateOwnership, "Duplicate custom.chatwoot_id #{chatwoot_id} in Shopify blog '#{blog_handle}'" if matches.length > 1
+
+    matches.first
+  end
+
   # Shopify article gid => the Chatwoot article id it mirrors, for the help blog
   # only. Matched on the same custom.chatwoot_id metafield the English sync writes.
   def article_gids
-    @article_gids ||= nodes(ARTICLES_QUERY, 'articles').each_with_object({}) do |node, acc|
-      next unless node.dig('blog', 'handle') == blog_handle
-
+    @article_gids ||= articles.each_with_object({}) do |node, acc|
       chatwoot_id = node.dig('metafield', 'value')
       acc[node['id']] = chatwoot_id.to_s if chatwoot_id.present?
     end
@@ -88,7 +103,8 @@ class Umi::Shopify::HelpCenterGraphql
       articles(first: 250) {
         nodes {
           id
-          blog { handle }
+          handle
+          blog { id handle }
           metafield(namespace: "custom", key: "chatwoot_id") { value }
         }
         pageInfo { hasNextPage }

@@ -199,4 +199,113 @@ RSpec.describe Umi::Shopify::HelpCenterSyncService do
       expect(service.send(:client)).to eq(client)
     end
   end
+
+  describe '#perform' do
+    subject(:sync) { described_class.new(attrs).perform }
+
+    let(:hook) { create(:integrations_hook, :shopify, settings: { 'scope' => 'read_content,write_content' }) }
+    let(:attrs) { { account_id: hook.account_id, id: 23, event: 'upserted', title: 'Returns', content: 'Returns policy' } }
+    let(:rest) { instance_double(ShopifyAPI::Clients::Rest::Admin) }
+    let(:graphql) { instance_double(ShopifyAPI::Clients::Graphql::Admin) }
+    let(:blog) { { 'id' => 'gid://shopify/Blog/1', 'handle' => 'help' } }
+    let(:article) do
+      { 'id' => 'gid://shopify/Article/99', 'handle' => 'old-returns', 'blog' => blog, 'metafield' => { 'value' => '23' } }
+    end
+    let(:nodes) { [article] }
+    let(:has_next_page) { false }
+
+    before do
+      allow(Umi::Shopify::ClientFactory).to receive(:client_for).and_return(rest)
+      allow(Umi::Shopify::ClientFactory).to receive(:graphql_client_for).and_return(graphql)
+      allow(graphql).to receive(:query).and_return(
+        instance_double(ShopifyAPI::Clients::HttpResponse,
+                        body: { 'data' => { 'articles' => { 'nodes' => nodes, 'pageInfo' => { 'hasNextPage' => has_next_page } } } })
+      )
+    end
+
+    it 'updates the owned article and creates a redirect from the old handle using a single lookup' do
+      allow(rest).to receive(:get).with(path: 'redirects.json', query: { path: '/blogs/help/old-returns', limit: 1 })
+                                  .and_return(instance_double(ShopifyAPI::Clients::HttpResponse, body: { 'redirects' => [] }))
+      expect(rest).to receive(:post).with(path: 'redirects.json',
+                                          body: { redirect: { path: '/blogs/help/old-returns', target: '/blogs/help/returns' } }).ordered
+      expect(rest).to receive(:put).with(path: 'blogs/1/articles/99.json', body: { article: hash_including(id: 99, handle: 'returns') }).ordered
+
+      sync
+
+      expect(graphql).to have_received(:query).once
+    end
+
+    context 'with a matching article in another blog' do
+      let(:nodes) { [article, article.merge('id' => 'gid://shopify/Article/100', 'blog' => blog.merge('handle' => 'news'))] }
+
+      it 'deletes only the owned Help Center article after preparing the redirect' do
+        attrs[:event] = 'deleted'
+        allow(rest).to receive(:get).with(path: 'redirects.json', query: { path: '/blogs/help/old-returns', limit: 1 })
+                                    .and_return(instance_double(ShopifyAPI::Clients::HttpResponse, body: { 'redirects' => [] }))
+        expect(rest).to receive(:post).with(path: 'redirects.json',
+                                            body: { redirect: { path: '/blogs/help/old-returns', target: '/pages/help' } }).ordered
+        expect(rest).to receive(:delete).with(path: 'blogs/1/articles/99.json').ordered
+
+        sync
+
+        expect(graphql).to have_received(:query).once
+      end
+    end
+
+    context 'with a duplicate ownership metafield' do
+      let(:nodes) { [article, article.merge('id' => 'gid://shopify/Article/100', 'handle' => 'second-returns')] }
+
+      it 'fails before writing either article' do
+        expect { sync }.to raise_error(StandardError, /duplicate.*chatwoot_id.*23/i)
+      end
+    end
+
+    context 'with an unowned article already using the handle' do
+      let(:nodes) { [article.merge('handle' => 'returns', 'metafield' => nil)] }
+
+      it 'logs the collision and skips the write' do
+        allow(Rails.logger).to receive(:warn)
+
+        sync
+
+        expect(Rails.logger).to have_received(:warn).with(/handle 'returns' already taken/)
+      end
+    end
+
+    context 'when the desired handle for an owned article is already taken' do
+      let(:nodes) { [article, article.merge('id' => 'gid://shopify/Article/100', 'handle' => 'returns', 'metafield' => nil)] }
+
+      it 'unpublishes the owned article at its current handle' do
+        attrs[:event] = 'unpublished'
+        expect(rest).to receive(:put).with(
+          path: 'blogs/1/articles/99.json', body: { article: hash_including(id: 99, handle: 'old-returns', published: false) }
+        )
+
+        sync
+      end
+    end
+
+    context 'when the help blog is empty' do
+      let(:nodes) { [] }
+
+      it 'finds the existing blog before creating the first article' do
+        blogs = instance_double(ShopifyAPI::Clients::HttpResponse, body: { 'blogs' => [{ 'id' => 1, 'handle' => 'help' }] })
+        allow(rest).to receive(:get).with(path: 'blogs.json', query: { limit: 250 }).and_return(blogs)
+        expect(rest).to receive(:post).with(path: 'blogs/1/articles.json', body: { article: hash_including(handle: 'returns') })
+                                      .and_return(instance_double(ShopifyAPI::Clients::HttpResponse, body: { 'article' => { 'id' => 99 } }))
+
+        sync
+
+        expect(graphql).to have_received(:query).once
+      end
+    end
+
+    context 'when the result is truncated' do
+      let(:has_next_page) { true }
+
+      it 'fails before writing an article based on an incomplete lookup' do
+        expect { sync }.to raise_error(Umi::Shopify::HelpCenterGraphql::TooManyResults)
+      end
+    end
+  end
 end

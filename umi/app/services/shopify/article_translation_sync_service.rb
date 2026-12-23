@@ -195,7 +195,7 @@ class Umi::Shopify::ArticleTranslationSyncService
   def source_article_gid
     return @source_article_gid if defined?(@source_article_gid)
 
-    @source_article_gid = shopify.article_gids.key(root_id.to_s)
+    @source_article_gid = shopify.owned_article(root_id)&.fetch('id')
   end
 
   # The digests to pin against and what the locale already holds, in one read.
@@ -225,7 +225,7 @@ class Umi::Shopify::ArticleTranslationSyncService
     @shopify = Umi::Shopify::HelpCenterGraphql.for_account(@attrs[:account_id])
   end
 
-  # 429 / 5xx are transient — re-raise so Sidekiq retries. 4xx are permanent:
+  # 429 / 5xx are transient — re-raise so the sync job retries. 4xx are permanent:
   # surface once and stop, so a poison job doesn't retry forever and die silently
   # in the Dead set. Same policy as the English article sync.
   def handle_http_error(error)
