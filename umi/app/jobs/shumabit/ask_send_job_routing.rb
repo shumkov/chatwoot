@@ -4,7 +4,9 @@ module Umi::Shumabit::AskSendJobRouting
   def perform(message_id)
     row = Umi::AskSend.find_by(message_id: message_id)
     return super unless row
-    return unless row.state == 'pending'
+
+    # The widget message commits as sent before native email continuity runs.
+    return unless row.state == 'pending' || row.web_widget_saved?
 
     message = Message.find_by(id: message_id)
     return fail_missing_message(row) unless message

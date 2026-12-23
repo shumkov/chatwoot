@@ -43,7 +43,6 @@ class Umi::Shumabit::AskSendTarget
 
     @inbox = @account.inboxes.find_by(id: id!(@target['inbox_id']))
     raise Refused, 'invalid_target' unless inbox
-    raise Refused, 'web_widget' if inbox.web_widget?
     raise Refused, 'inbox_disabled' unless Umi::Shumabit::AskSendPolicy.inbox_enabled?(inbox.id)
     raise Refused, 'unsupported_channel' unless Umi::Shumabit::AskSendPolicy::SUPPORTED.include?(inbox.channel_type)
 

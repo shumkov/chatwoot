@@ -643,6 +643,10 @@ Git ancestry but is not a supported operator workflow.
 
 <!-- Add new patches here as commits, newest last. -->
 
+Patch 97 also supports allowlisted WebWidget inboxes. The ledger commits one public message with a
+`web_widget_saved` receipt that confirms storage only. Chatwoot handles email continuity through its
+standard message lifecycle.
+
 ## Notes / candidates (not yet patched)
 - Instagram-via-Instagram-Login long-lived token exchange fails for Facebook-Page-linked
   accounts ("Unsupported request"). UMI uses the **Facebook-page IG path** instead

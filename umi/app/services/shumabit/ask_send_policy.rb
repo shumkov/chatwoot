@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Umi::Shumabit::AskSendPolicy
-  SUPPORTED = %w[Channel::Email Channel::FacebookPage Channel::Instagram Channel::Line Channel::TwilioSms Channel::Whatsapp].freeze
+  SUPPORTED = %w[Channel::Email Channel::FacebookPage Channel::Instagram Channel::Line Channel::TwilioSms Channel::WebWidget Channel::Whatsapp].freeze
   OPEN_WINDOWS = %w[standard_open unrestricted].freeze
   CONFIG_READ_ONLY = :umi_ask_send_read_only_config
 
@@ -50,16 +50,16 @@ module Umi::Shumabit::AskSendPolicy
   end
 
   def outbound_body(body, inbox)
-    return body if inbox.email?
+    return body if inbox.email? || inbox.web_widget?
 
     Messages::MarkdownRendererService.new(body, inbox.channel_type, inbox.channel).render
   end
 
   def exact_body?(body, inbox, outbound)
     return false unless body == outbound
-    return true unless inbox.facebook? || inbox.whatsapp? || inbox.twilio_whatsapp?
+    return true unless inbox.facebook? || inbox.whatsapp? || inbox.twilio_whatsapp? || inbox.web_widget?
 
-    # Messenger and WhatsApp interpret inline delimiters even when the renderer returns identical bytes.
+    # These clients interpret Markdown delimiters even when the supplied text is unchanged.
     return false if body.match?(/~[^~\n]+~/)
 
     Messages::MarkdownRendererService.new(body, 'Channel::Sms').render == body

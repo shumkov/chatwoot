@@ -125,14 +125,6 @@ RSpec.describe 'Shumabit Ask sends', type: :request do
     end
   end
 
-  it 'refuses any widget even with its inbox on the allowlist' do
-    widget = create(:inbox, account: account)
-    with_modified_env('UMI_SHUMABIT_ASK_SEND_INBOX_IDS' => widget.id.to_s) do
-      request_ask.call(:post, path, payload.merge(target: target.merge(inbox_id: widget.id)))
-      expect(response.parsed_body['reason']).to eq('web_widget')
-    end
-  end
-
   it 'shows the first durable refusal even after the sending gate is restored', :aggregate_failures do
     with_modified_env('UMI_BRIDGE_PUBLIC_SEND_GUARD' => 'false') do
       request_ask.call(:post, path, payload)
@@ -173,7 +165,7 @@ RSpec.describe 'Shumabit Ask sends', type: :request do
     expect(receipt.keys & %w[recipient subject body content proof]).to be_empty
   end
 
-  context 'with an unnumbered Meta draft' do
+  context 'with an unnumbered draft' do
     let(:inbox) do
       stub_request(:post, %r{graph.facebook.com/[^/]+/me/subscribed_apps})
       channel = create(:channel_facebook_page, account: account, inbox: nil)
@@ -233,6 +225,119 @@ RSpec.describe 'Shumabit Ask sends', type: :request do
       member.update!(content: 'A different question.')
       request_ask.call(:post, path, data)
       expect(response.parsed_body['reason']).to eq('member_changed')
+    end
+
+    context 'with the WebWidget inbox' do
+      let(:inbox) { create(:inbox, id: 1, account: account, enable_auto_assignment: false) }
+
+      it 'requires the widget inbox to be explicitly enabled' do
+        data = reply_payload
+        with_modified_env('UMI_SHUMABIT_ASK_SEND_INBOX_IDS' => '2') do
+          expect { request_ask.call(:post, path, data) }.not_to change(Message, :count)
+          expect(response.parsed_body).to include('state' => 'refused', 'reason' => 'inbox_disabled')
+        end
+      end
+
+      it 'previews plain text without saving a message or receipt', :aggregate_failures do
+        data = reply_payload
+        expect { request_ask.call(:post, path, data.merge(dry_run: true)) }.not_to(change { [Message.count, Umi::AskSend.count] })
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body).to eq('state' => 'preview', 'content_sha256' => Digest::SHA256.hexdigest(data[:body]))
+      end
+
+      it 'preserves the plain-text and length guards', :aggregate_failures do
+        request_ask.call(:post, path, reply_payload.merge(dry_run: true, body: '**Formatted text**'))
+        expect(response.parsed_body['reason']).to eq('rendered_text_changed')
+        request_ask.call(:post, path, reply_payload.merge(dry_run: true, body: 'a' * 10_000))
+        expect(response.parsed_body['state']).to eq('preview')
+        request_ask.call(:post, path, reply_payload.merge(dry_run: true, body: 'a' * 10_001))
+        expect(response.parsed_body['reason']).to eq('too_long')
+      end
+
+      it 'saves a single public reply and returns the saved proof on replay, fence and readback', :aggregate_failures do
+        data = reply_payload.merge(dry_run: false)
+        expect { request_ask.call(:post, path, data) }.to change(Message, :count).by(1)
+        expect(response).to have_http_status(:ok)
+        receipt = response.parsed_body
+        expect(receipt).to include('state' => 'sent', 'proof' => { 'type' => 'web_widget_saved' }, 'sent_at' => be_present)
+        message = Message.find(receipt.fetch('message_id'))
+        expect(message).to have_attributes(content: data[:body], message_type: 'outgoing', private: false, sender: bridge,
+                                           conversation: conversation, inbox: inbox)
+
+        expect { request_ask.call(:post, path, data) }.not_to change(Message, :count)
+        expect(response.parsed_body).to eq(receipt)
+        expect { request_ask.call(:post, path, data.merge(go_ref: 'ask:More')) }.not_to change(Message, :count)
+        expect(response.parsed_body).to include('state' => 'refused', 'reason' => 'already_used')
+
+        request_ask.call(:post, "#{path}/#{go_ref}/fence")
+        expect(response.parsed_body).to eq(receipt)
+        request_ask.call(:get, "#{path}/#{go_ref}")
+        expect(response.parsed_body).to eq(receipt)
+        request_ask.call(:get, "#{path}?since=#{1.hour.ago.utc.iso8601}")
+        expect(response.parsed_body.fetch('sends')).to eq([receipt.merge('deleted' => false)])
+      end
+
+      it 'runs native email continuity for the saved message and keeps its ledger proof', :aggregate_failures do
+        inbox.channel.update!(continuity_via_email: true)
+        request_ask.call(:post, path, reply_payload)
+        receipt = response.parsed_body
+        message_id = receipt.fetch('message_id')
+
+        expect(SendReplyJob).to have_been_enqueued.with(message_id).exactly(:once)
+        expect do
+          2.times { SendReplyJob.perform_now(message_id) }
+        end.to have_enqueued_job(ConversationReplyEmailJob).with(conversation.id, message_id).exactly(:once)
+        request_ask.call(:get, "#{path}/#{go_ref}")
+        expect(response.parsed_body).to eq(receipt)
+      end
+
+      it 'keeps the approved draft used even if the message status changes to failed', :aggregate_failures do
+        data = reply_payload
+        request_ask.call(:post, path, data)
+        receipt = response.parsed_body
+        Message.find(receipt.fetch('message_id')).update!(status: 'failed', external_error: 'notification_failed')
+
+        request_ask.call(:get, "#{path}/#{go_ref}")
+        expect(response.parsed_body).to eq(receipt)
+        expect { request_ask.call(:post, path, data.merge(go_ref: 'ask:More')) }.not_to change(Message, :count)
+        expect(response.parsed_body).to include('state' => 'refused', 'reason' => 'already_used')
+      end
+
+      it 'refuses a recruitment conversation' do
+        data = reply_payload
+        conversation.update!(label_list: ['recruitment'])
+        request_ask.call(:post, path, data)
+        expect(response.parsed_body).to include('state' => 'refused', 'reason' => 'recruitment')
+      end
+
+      it 'refuses a closed conversation' do
+        data = reply_payload
+        conversation.resolved!
+        request_ask.call(:post, path, data)
+        expect(response.parsed_body).to include('state' => 'refused', 'reason' => 'conversation_closed')
+      end
+
+      it 'refuses a blocked contact' do
+        data = reply_payload
+        contact.update!(blocked: true)
+        request_ask.call(:post, path, data)
+        expect(response.parsed_body).to include('state' => 'refused', 'reason' => 'contact_unavailable')
+      end
+
+      it 'refuses a changed draft' do
+        data = reply_payload
+        draft.update!(content: 'Staff only: Edited draft.')
+        request_ask.call(:post, path, data)
+        expect(response.parsed_body).to include('state' => 'refused', 'reason' => 'target_changed')
+      end
+
+      it 'counts a saved widget message toward the hourly cap' do
+        with_modified_env('UMI_SHUMABIT_ASK_SEND_HOURLY_CAP' => '1') do
+          request_ask.call(:post, path, reply_payload)
+          expect { request_ask.call(:post, path, reply_payload.merge(go_ref: 'ask:More')) }.not_to change(Message, :count)
+          expect(response.parsed_body).to include('state' => 'refused', 'reason' => 'hourly_cap')
+        end
+      end
     end
   end
 end
