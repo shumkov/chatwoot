@@ -21,13 +21,6 @@ class Umi::Shopify::ContactBackfillJob < ApplicationJob
   LOCK_TTL = 6.hours
   PAGE_LIMIT = 250
   RERUN_HINT = 're-run `rake umi:shopify_contacts:backfill[account_id]`'
-  # Connection-level failures HTTParty lets through raw (shopify_api only wraps
-  # HTTP-status errors) — all as transient as a 429.
-  TRANSPORT_ERRORS = [
-    Net::OpenTimeout, Net::ReadTimeout, SocketError, OpenSSL::SSL::SSLError, IOError,
-    Errno::ECONNRESET, Errno::ECONNREFUSED, Errno::ETIMEDOUT, JSON::ParserError
-  ].freeze
-
   retry_on RetryableError, wait: :polynomially_longer, attempts: 8 do |job, error|
     account_id, run_id, = job.arguments
     Umi::Shopify::SyncLock.release(account_id, run_id)
@@ -51,7 +44,7 @@ class Umi::Shopify::ContactBackfillJob < ApplicationJob
     process_page(hook, client, page_info)
   rescue ShopifyAPI::Errors::HttpResponseError => e
     handle_http_error(e, hook)
-  rescue *TRANSPORT_ERRORS => e
+  rescue *Umi::Shopify::ClientFactory::TRANSPORT_ERRORS => e
     raise RetryableError, "shopify transport error: #{e.class}: #{e.message}"
   end
 

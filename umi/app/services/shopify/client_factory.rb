@@ -24,6 +24,12 @@ module Umi::Shopify::ClientFactory
   # changing behaviour unannounced. 2026-01 is supported until 2027-01-16.
   API_VERSION = '2026-01'
   CONTEXT_SETUP_MUTEX = Mutex.new
+  # shopify_api wraps HTTP-status errors, but lets HTTParty transport and
+  # response parsing failures propagate unchanged.
+  TRANSPORT_ERRORS = [
+    Net::OpenTimeout, Net::ReadTimeout, SocketError, OpenSSL::SSL::SSLError, IOError,
+    Errno::ECONNRESET, Errno::ECONNREFUSED, Errno::ETIMEDOUT, JSON::ParserError
+  ].freeze
 
   class << self
     def hook_for(account_id)

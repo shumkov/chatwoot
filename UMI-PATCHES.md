@@ -181,9 +181,9 @@ with a future upstream `Shopify::` content sync) does the work off the save path
   `Integrations::Hook` (same pattern as the orders sidebar), API `2025-01`;
 - renders the body with **`ChatwootMarkdownRenderer#render_article`** so the
   storefront HTML matches the portal exactly;
-- upserts the article into the `help` blog, matched idempotently by the
-  `custom.chatwoot_id` metafield, falling back to handle match so a dropped or
-  unavailable metafield can't duplicate (also sets `chatwoot_slug`,
+- upserts the article into the `help` blog, using one GraphQL lookup per attempt
+  to match the `custom.chatwoot_id` metafield and avoid duplicate handles
+  (also sets `chatwoot_slug`,
   `chatwoot_category_slug`, `chatwoot_position`, and `global.title_tag` /
   `description_tag` for SEO). Every `single_line_text_field` value is squished to one
   line before it is sent — Shopify rejects a line break in one with a `422` that fails
@@ -194,8 +194,10 @@ with a future upstream `Shopify::` content sync) does the work off the save path
   destroyed → delete + a `301` from `/blogs/help/<slug>` to
   `UMI_HC_DELETE_REDIRECT` (default `/pages/help`); slug rename → `301` old→new
   (only while published — never 301s to a draft handle);
-- transient Shopify errors (429/5xx) re-raise so Sidekiq retries; permanent 4xx
-  (incl. a duplicate-handle 409) are reported once and skipped, not retried forever.
+- transient Shopify errors (429/5xx) trigger a retry with jittered polynomial
+  backoff and a minimum delay from `Retry-After` when present. Retried edits
+  use the current article content and publish state. Exhaustion is logged and
+  handed to Sidekiq. Permanent 4xx are reported once and skipped.
 
 If the Shopify hook is absent or lacks `write_content`, the sync no-ops with a
 single log line (so it's inert until the integration is reconnected).
@@ -207,7 +209,7 @@ the context **once per process**, guarded by `ShopifyAPI::Context.setup?` +
 a class `Mutex` (double-checked locking), instead of on every `#client` build.
 
 The full design, the multi-reviewer findings, and the remaining open items /
-accepted MVP limitations (per-edit N+1 metafield scan, 250-article lookup cap,
+accepted MVP limitations (250-article lookup cap,
 category-rename/portal-move propagation) live in `UMI-SHOPIFY-HELP-CENTER-SPEC.md`
 and `UMI-SHOPIFY-HELP-CENTER-REVIEW.md`.
 
@@ -641,6 +643,8 @@ Git ancestry but is not a supported operator workflow.
 
 | 97 | Send Shumabit Ask approvals through a signed ledger | `umi/app/{controllers,services,models,jobs,mailers}/shumabit/*ask_send*`, `umi/app/models/ask_send.rb`, `umi/app/services/shumabit/target_binding.rb`, `config/initializers/zz_umi_shumabit_ask_sends.rb`, `db/migrate/20261222000000_create_umi_ask_sends.rb`, `db/schema.rb`, Ask send specs | A separately signed User 9 request can submit the approved text through configured inboxes with the native public send guard on. The ledger fences timed-out requests, caps accepted messages, and claims provider delivery once. Signed readback and reconciliation stay available when submission is switched off. | Upstream supports externally approved sends with exact text, durable replay protection and provider proof, or UMI retires the Ask send workflow. |
 | 98 | Let the Shumabit bridge add the recruitment topic | `umi/app/controllers/shumabit/recruitment_topics_controller.rb`, `config/initializers/zz_umi_shumabit_selection.rb`, `spec/requests/umi/shumabit_recruitment_topics_spec.rb` | The bridge can add `recruitment` in the commerce account using the latest public, non-deleted customer message. Resolved conversations, redacted contacts, prior operator removals and customer signals block the write. The locked add keeps other labels and creates no operator correction. An unset, blank or malformed `UMI_SHUMABIT_RECRUITMENT_INBOX_IDS` admits no inboxes. | Native routing can add recruitment with the same freshness, operator and customer guards, or UMI retires bridge recruitment routing. |
+
+| 99 | Bound Help Center sync reads and retry Shopify throttling | `umi/app/services/shopify/{help_center_graphql,help_center_sync_service,article_translation_sync_service,client_factory}.rb`, `umi/app/jobs/shopify/{help_center_sync_job,contact_backfill_job}.rb`, `spec/jobs/umi/shopify/help_center_sync_job_spec.rb`, `spec/services/umi/shopify/help_center_sync_service_spec.rb` | Use one shared Help Center GraphQL lookup per attempt for ownership, handle collisions, and redirects. Fail on duplicate ownership or a truncated result. Retry transient HTTP and transport failures, GraphQL throttling, and a missing translation source for up to eight Active Job attempts before handing exhaustion to Sidekiq. Use jittered polynomial backoff with Shopify's `Retry-After` as a minimum delay. Reload live content and publish state on edit retries and keep the snapshot for deletes. Track exhausted jobs and permanent HTTP failures. | Remove with the Help Center Shopify sync when it is replaced upstream or UMI stops mirroring the FAQ. |
 
 <!-- Add new patches here as commits, newest last. -->
 

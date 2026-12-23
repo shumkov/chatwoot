@@ -5,9 +5,8 @@
 # app_id "shopify"). Mirrors the API-client pattern in
 # Api::V1::Accounts::Integrations::ShopifyController.
 #
-# Idempotent: articles are matched by the custom.chatwoot_id metafield and, as a
-# fallback, by handle — so replays, reconciles, and a dropped/unavailable
-# metafield never duplicate.
+# Articles are matched by the custom.chatwoot_id metafield. The handle check
+# also prevents a replay from creating a duplicate if that metafield is missing.
 class Umi::Shopify::HelpCenterSyncService
   def initialize(attrs)
     @attrs = attrs.respond_to?(:with_indifferent_access) ? attrs.with_indifferent_access : attrs
@@ -15,7 +14,7 @@ class Umi::Shopify::HelpCenterSyncService
 
   def perform
     return log_skip('no shopify integration hook') if hook.blank? || hook.access_token.blank?
-    return log_skip('shopify token missing write_content scope; reconnect the integration') unless write_scope?
+    return log_skip('shopify token missing write_content scope; reconnect the integration') unless shopify.scope?('write_content')
 
     dispatch
   rescue ShopifyAPI::Errors::HttpResponseError => e
@@ -67,7 +66,7 @@ class Umi::Shopify::HelpCenterSyncService
     end
   end
 
-  # 429 / 5xx are transient — re-raise so Sidekiq retries. 4xx (401/403/404/409/
+  # 429 / 5xx are transient — re-raise so the sync job retries. 4xx (401/403/404/409/
   # 422…) are permanent: surface once and stop, so a poison job doesn't retry
   # forever and die silently in the Dead set.
   def handle_http_error(error)
@@ -79,23 +78,26 @@ class Umi::Shopify::HelpCenterSyncService
 
   def upsert_article(published:)
     payload = article_payload(published: published)
-    existing = find_owned_article
+    existing = shopify.owned_article(@attrs[:id])
+    if shopify.articles.any? { |article| article != existing && article['handle'] == payload[:handle] }
+      Rails.logger.warn("[umi-hc-sync] handle '#{payload[:handle]}' already taken for article #{@attrs[:id]}")
+      return unless existing
 
-    if existing
-      client.put(path: "blogs/#{blog_id}/articles/#{existing['id']}.json",
-                 body: { article: payload.merge(id: existing['id']) })
-      # Only manage the rename 301 while published — a draft handle is not public,
-      # so redirecting an old URL to it would 301 visitors to a 404.
-      ensure_rename_redirect(existing['handle'], payload[:handle]) if published
-      log_done('update')
-    elsif blog_articles.any? { |a| a['handle'] == payload[:handle] }
-      # The handle is owned by an article without our chatwoot_id — creating would
-      # duplicate (Shopify auto-suffixes) and updating would hijack it. Skip + alert.
-      Rails.logger.warn("[umi-hc-sync] handle '#{payload[:handle]}' already taken by a non-UMI " \
-                        "article — skipping article #{@attrs[:id]} to avoid overwrite/duplicate")
-    else
-      create_article(payload)
+      payload[:handle] = existing.fetch('handle')
     end
+
+    return create_article(payload) unless existing
+
+    update_article(existing, payload)
+  end
+
+  def update_article(existing, payload)
+    # Stage the redirect while the old handle is still known. Shopify applies it
+    # when the old URL stops resolving; a draft destination should have no redirect.
+    ensure_rename_redirect(existing['handle'], payload[:handle]) if payload[:published]
+    id = Integer(existing.fetch('id').delete_prefix('gid://shopify/Article/'), 10)
+    client.put(path: "blogs/#{blog_id}/articles/#{id}.json", body: { article: payload.merge(id: id) })
+    log_done('update')
   end
 
   def create_article(payload)
@@ -106,13 +108,14 @@ class Umi::Shopify::HelpCenterSyncService
   end
 
   def destroy_article
-    existing = find_owned_article
+    existing = shopify.owned_article(@attrs[:id])
     return log_skip('already absent in shopify') if existing.nil?
 
     # Create the redirect before deleting so a retry (if the delete fails) still
     # re-attempts both steps — ensure_redirect is idempotent.
     ensure_redirect(article_url(existing['handle']), ENV.fetch('UMI_HC_DELETE_REDIRECT', '/pages/help'))
-    client.delete(path: "blogs/#{blog_id}/articles/#{existing['id']}.json")
+    id = Integer(existing.fetch('id').delete_prefix('gid://shopify/Article/'), 10)
+    client.delete(path: "blogs/#{blog_id}/articles/#{id}.json")
     log_done('delete')
   end
 
@@ -152,11 +155,15 @@ class Umi::Shopify::HelpCenterSyncService
   # ---- Shopify lookups ----
 
   def blog_id
-    @blog_id ||= find_or_create_blog
+    @blog_id ||= if (article = shopify.articles.first)
+                   Integer(article.fetch('blog').fetch('id').delete_prefix('gid://shopify/Blog/'), 10)
+                 else
+                   find_or_create_blog
+                 end
   end
 
   def find_or_create_blog
-    handle = ENV.fetch('UMI_HC_BLOG_HANDLE', 'help')
+    handle = shopify.blog_handle
     blogs = client.get(path: 'blogs.json', query: { limit: 250 }).body['blogs'] || []
     blog = blogs.find { |b| b['handle'] == handle }
     return blog['id'] if blog
@@ -170,30 +177,6 @@ class Umi::Shopify::HelpCenterSyncService
                           body: { blog: { title: ENV.fetch('UMI_HC_BLOG_TITLE', 'Help Center') } }).body['blog']
     client.put(path: "blogs/#{created['id']}.json", body: { blog: { id: created['id'], handle: handle } }) if created['handle'] != handle
     created['id']
-  end
-
-  # The Shopify article we own for this Chatwoot article, matched by the stable
-  # custom.chatwoot_id metafield. O(N) over the blog's articles — fine at FAQ
-  # corpus size (~50); reads only the first page (limit 250).
-  def find_owned_article
-    blog_articles.find { |a| article_matches_chatwoot_id?(a) }
-  end
-
-  def blog_articles
-    @blog_articles ||= client.get(path: "blogs/#{blog_id}/articles.json", query: { limit: 250 }).body['articles'] || []
-  end
-
-  def article_matches_chatwoot_id?(article)
-    # Article metafields are addressed by article id (not nested under the blog) in
-    # the REST Admin API: articles/<id>/metafields.json.
-    mfs = client.get(path: "articles/#{article['id']}/metafields.json").body['metafields'] || []
-    mfs.any? { |m| m['namespace'] == 'custom' && m['key'] == 'chatwoot_id' && m['value'].to_s == @attrs[:id].to_s }
-  rescue ShopifyAPI::Errors::HttpResponseError => e
-    # 404 → treat as no-match and fall back to the handle guard. Auth/permission/
-    # transient errors must surface, not silently degrade idempotency, so re-raise.
-    raise unless http_status(e) == 404
-
-    false
   end
 
   # ---- redirects (covered by write_content / write_online_store_navigation) ----
@@ -219,17 +202,17 @@ class Umi::Shopify::HelpCenterSyncService
   end
 
   def article_url(handle)
-    "/blogs/#{ENV.fetch('UMI_HC_BLOG_HANDLE', 'help')}/#{handle}"
+    "/blogs/#{shopify.blog_handle}/#{handle}"
   end
 
   # ---- integration / client ----
 
   def hook
-    @hook ||= Integrations::Hook.find_by(account_id: @attrs[:account_id], app_id: 'shopify')
+    @hook ||= Umi::Shopify::ClientFactory.hook_for(@attrs[:account_id])
   end
 
-  def write_scope?
-    hook.settings.to_h['scope'].to_s.split(',').map(&:strip).include?('write_content')
+  def shopify
+    @shopify ||= Umi::Shopify::HelpCenterGraphql.new(hook)
   end
 
   def retryable_http_error?(error)

@@ -7,12 +7,10 @@
 #
 #   bundle exec rake umi:help_center:backfill
 #
-# Idempotent: the sync matches by custom.chatwoot_id, so re-running updates rather
-# than duplicates. Jobs are staggered (UMI_HC_BACKFILL_SPACING_SECONDS, default 5s)
-# to thin the burst, but each job still makes ~1+N Shopify calls, so a large seed
-# can still hit Shopify's REST rate limit; 429s are re-raised and retried by
-# Sidekiq, so the backfill is eventually consistent. The per-edit N+1 lookup is a
-# known limitation — see UMI-SHOPIFY-HELP-CENTER-SPEC.md §10.
+# The sync matches articles by custom.chatwoot_id in one GraphQL lookup per
+# attempt. Jobs are staggered (UMI_HC_BACKFILL_SPACING_SECONDS, default 5s) to
+# limit bursts of Shopify requests. The sync job reschedules throttled requests
+# with jittered backoff and uses Retry-After as a minimum delay when present.
 #
 # The non-English locales have their own tasks in umi_help_center_translations.rake:
 # they land on the same Shopify articles as translations, not as articles of their
