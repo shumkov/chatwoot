@@ -45,7 +45,7 @@ caller-supplied `additional_attributes`:
 | 2 | `Umi::Shopify::PersistCustomerLink` (core orders sidebar) | binds a blank contact on an exact email/phone match, no lock | skips the write and logs; the orders response is unchanged |
 | 3 | `ContactSyncService#enrich` | binds the email/phone-matched contact | writes nothing to that contact, counts `bound_elsewhere` |
 | 4 | `ContactSyncService#per_record_create` / `#bulk_create` | creates a new contact carrying X | creates no contact for X while any contact carries X, counts `bound_elsewhere` |
-| 5 | `ContactMergeAction` (+ `Umi::Funnel::CustomerMerge`) | the base inherits the mergee's id when it has none | unchanged; not a second binding (below) |
+| 5 | `ContactMergeAction` (+ `Umi::Funnel::CustomerMerge`) | the base inherits the mergee's id when it has none | unchanged for staff merges; not a second binding (below). Visitor identification: see Generic writers |
 | 6 | Agent contacts API `POST/PATCH /api/v1/accounts/:a/contacts` (merges caller `additional_attributes`) | can write any value | a request that sets a non-blank id the contact does not carry: contact lock → customer lock → check → 422 `{"error":"customer_bound_elsewhere"}`, whole request rolled back; every other request unchanged |
 | 7 | Widget `Api::V1::Widget::ContactsController#update/#set_user` → `ContactIdentifyAction` (deep-merges visitor `additional_attributes`; public `website_token`) | a visitor can write any `shopify_*` value | sync-owned `SHOPIFY_KEYS` are dropped from visitor input (UMI technical keys were already refused, see below) |
 
@@ -302,6 +302,15 @@ public inbox controller, already answers 422 before the action when visitor inpu
 That matters under G, because a visitor who submits someone else's email is merged into that contact,
 and marking it erased would keep its customer from ever being bound again. A spec now pins that refusal.
 
+**Visitor identification.** `Umi::Shopify::IdentifyBindingGuard` is prepended to `ContactIdentifyAction`,
+whose callers are the widget and the public inbox API. A contact that carries `shopify_customer_id` keeps its
+customer, email and phone: identification does not merge it into another contact, does not replace those
+fields and does not fill blank ones, neither from the request nor from the contact merged into it. Each
+decision reads the contacts under their row locks, in id order, with the customer context on or off, so a link that staff or sync made
+after the request loaded the contact counts. Contacts with no linked customer behave as upstream, and staff
+merges call `ContactMergeAction` directly. The saved customer identifies a contact; it does not prove who is
+writing.
+
 **Agent contacts API.** `Umi::Shopify::ContactBindingGuard` is prepended to
 `Api::V1::Accounts::ContactsController`:
 
@@ -375,6 +384,8 @@ Red against `7a81028d`, green after (output in the PR):
   a sync create, and racing a sync `enrich` of another contact, the second session observed waiting on
   the lock in `pg_stat_activity` → exactly one contact carries X.
 - Merge: a bound mergee into an unbound base leaves exactly one carrier.
+- Visitor identification: a linked contact keeps its customer, email and phone, blank ones included, in one
+  request or several, with the customer context on or off, and when the link is newer than the loaded record.
 - Regression: manual-link, commerce, draft-command, draft reconcile, sync, poll/backfill, persist-link,
   linked-orders, compliance, erasure-race, customer-identity, contacts and widget controllers, merge,
   funnel and Shopify suites.

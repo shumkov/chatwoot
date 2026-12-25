@@ -53,7 +53,9 @@ RSpec.describe 'Customer context public boundaries', type: :request do
       post '/api/v1/widget/contact/destroy_custom_attributes', headers: headers, as: :json,
                                                                params: { website_token: widget.website_token, custom_attributes: ['temporary'] }
       expect(response).to have_http_status(:success)
-      expect(response.parsed_body.fetch('custom_attributes')).to eq('size' => 'M')
+      expect(response.parsed_body).to eq('id' => contact.id)
+      expect(contact.reload.custom_attributes).to include('size' => 'M')
+      expect(contact.custom_attributes).not_to have_key('temporary')
     end
   end
 
@@ -63,11 +65,14 @@ RSpec.describe 'Customer context public boundaries', type: :request do
                                               additional_attributes: { entry_source: 'product' } }
     expect(response).to have_http_status(:success)
     conversation = create(:conversation, account: account, inbox: widget.inbox, contact: contact, contact_inbox: contact_inbox)
-    create(:message, :incoming, conversation: conversation, account: account, sender: contact)
+    message = create(:message, :incoming, conversation: conversation, account: account, sender: contact)
     get '/api/v1/widget/messages', headers: headers, params: { website_token: widget.website_token }
     expect(response).to have_http_status(:success)
-    expect(response.body).not_to include('umi_klaviyo_sync', 'baseline', 'actor_id')
-    expect(response.body).to include('entry_source')
+    expect(response.parsed_body['payload']).to include(a_hash_including('id' => message.id, 'content' => message.content,
+                                                                        'sender' => { 'id' => contact.id, 'type' => 'contact' }))
+    expect(contact.reload.custom_attributes).to include('size' => 'M')
+    expect(contact.additional_attributes).to include('entry_source' => 'product')
+    expect(response.body).not_to include('umi_klaviyo_sync', 'baseline', 'actor_id', 'entry_source')
   end
 
   it 'rejects public contact create and update forgery' do
