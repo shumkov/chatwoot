@@ -25,7 +25,6 @@ Rails.application.reloader.to_prepare do # rubocop:disable Metrics/BlockLength
     Conversations::ReopenSnoozedConversationsJob => Umi::Funnel::CustomerSnoozeLifecycle,
     Conversations::ResolutionJob => Umi::Funnel::CustomerAutoResolution,
     ContactIdentifyAction => Umi::Funnel::CustomerIdentify,
-    Api::V1::Widget::ContactsController => Umi::Funnel::CustomerWidgetContact,
     ContactMergeAction => Umi::Funnel::CustomerMerge,
     ActionService => Umi::Funnel::CustomerLabelActions,
     BulkActionsJob => Umi::Funnel::CustomerBulkActions,

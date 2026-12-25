@@ -19,23 +19,14 @@ RSpec.describe '/api/v1/widget/contacts', type: :request do
     end
 
     context 'with correct website token' do
-      let(:identify_action) { double }
-
-      before do
-        allow(ContactIdentifyAction).to receive(:new).and_return(identify_action)
-        allow(identify_action).to receive(:perform).and_return(contact)
-      end
-
-      it 'calls contact identify' do
+      it 'skips contact identification for an unsigned identifier' do
+        expect(ContactIdentifyAction).not_to receive(:new)
         patch '/api/v1/widget/contact',
               params: params,
               headers: { 'X-Auth-Token' => token },
               as: :json
 
         expect(response).to have_http_status(:success)
-        expected_params = { contact: contact, params: params, discard_invalid_attrs: true }
-        expect(ContactIdentifyAction).to have_received(:new).with(expected_params)
-        expect(identify_action).to have_received(:perform)
       end
     end
 
@@ -54,7 +45,7 @@ RSpec.describe '/api/v1/widget/contacts', type: :request do
         expect(response).to have_http_status(:success)
       end
 
-      it 'update phone number if valid phone number passed' do
+      it 'ignores phone number if valid phone number passed' do
         patch '/api/v1/widget/contact',
               params: params.merge({ phone_number: '+245623239' }),
               headers: { 'X-Auth-Token' => token },
@@ -62,7 +53,7 @@ RSpec.describe '/api/v1/widget/contacts', type: :request do
         body = response.parsed_body
         expect(body['has_phone_number']).to be true
         contact.reload
-        expect(contact.phone_number).to eq('+245623239')
+        expect(contact.phone_number).to eq('+745623239')
         expect(response).to have_http_status(:success)
       end
 
@@ -102,7 +93,7 @@ RSpec.describe '/api/v1/widget/contacts', type: :request do
         expect(response).to have_http_status(:success)
       end
 
-      it 'update email if valid email passed' do
+      it 'ignores email if valid email passed' do
         patch '/api/v1/widget/contact',
               params: params.merge({ email: 'test-1@test.com' }),
               headers: { 'X-Auth-Token' => token },
@@ -110,7 +101,7 @@ RSpec.describe '/api/v1/widget/contacts', type: :request do
         body = response.parsed_body
         expect(body['has_email']).to be true
         contact.reload
-        expect(contact.email).to eq('test-1@test.com')
+        expect(contact.email).to eq('test@test.com')
         expect(response).to have_http_status(:success)
       end
     end
@@ -171,18 +162,19 @@ RSpec.describe '/api/v1/widget/contacts', type: :request do
               as: :json
 
         expect(response).to have_http_status(:success)
+        expect(contact_inbox.reload.contact_id).to eq(victim.id)
       end
     end
 
     context 'when no identifier is supplied (anonymous prechat update)' do
-      it 'allows updating name/email without an identifier_hash' do
+      it 'ignores name/email without an identifier_hash' do
         patch '/api/v1/widget/contact',
               params: { website_token: web_widget.website_token, email: 'prechat@test.com', name: 'Prechat User' },
               headers: { 'X-Auth-Token' => token },
               as: :json
 
         expect(victim.reload.email).to be_nil
-        expect(Contact.from_email('prechat@test.com')).to be_present
+        expect(Contact.from_email('prechat@test.com')).to be_nil
         expect(response).to have_http_status(:success)
       end
     end
@@ -258,23 +250,25 @@ RSpec.describe '/api/v1/widget/contacts', type: :request do
     end
   end
 
-  describe 'POST /api/v1/widget/destroy_custom_attributes' do
+  describe 'POST /api/v1/widget/contact/destroy_custom_attributes' do
     let(:params) { { website_token: web_widget.website_token, identifier: 'test', custom_attributes: ['test'] } }
 
     context 'with invalid website token' do
       it 'returns unauthorized' do
-        post '/api/v1/widget/destroy_custom_attributes', params: { website_token: '' }
+        post '/api/v1/widget/contact/destroy_custom_attributes', params: { website_token: '' }
         expect(response).to have_http_status(:not_found)
       end
     end
 
     context 'with correct website token' do
-      it 'calls destroy custom attributes' do
-        post '/api/v1/widget/destroy_custom_attributes',
+      it 'leaves stored attributes intact' do
+        contact.update!(custom_attributes: { test: 'keep' })
+        post '/api/v1/widget/contact/destroy_custom_attributes',
              params: params,
              headers: { 'X-Auth-Token' => token },
              as: :json
-        expect(contact.reload.custom_attributes).to eq({})
+        expect(response).to have_http_status(:ok)
+        expect(contact.reload.custom_attributes).to eq('test' => 'keep')
       end
     end
   end

@@ -234,7 +234,7 @@ RSpec.describe '/api/v1/widget/messages', type: :request do
     end
 
     context 'when put request is made with non existing email' do
-      it 'updates message in conversation and creates a new contact' do
+      it 'updates message in conversation without changing the contact' do
         message = create(:message, content_type: 'input_email', account: account, inbox: web_widget.inbox, conversation: conversation)
         email = Faker::Internet.email
         contact_params = { email: email }
@@ -246,8 +246,8 @@ RSpec.describe '/api/v1/widget/messages', type: :request do
         expect(response).to have_http_status(:success)
         message.reload
         expect(message.submitted_email).to eq(email)
-        expect(message.conversation.contact.email).to eq(email)
-        expect(message.conversation.contact.name).to eq(email.split('@')[0])
+        expect(message.conversation.contact.email).to be_nil
+        expect(message.conversation.contact.name).to eq(contact.name)
       end
     end
 
@@ -265,7 +265,7 @@ RSpec.describe '/api/v1/widget/messages', type: :request do
     end
 
     context 'when put request is made with existing email' do
-      it 'updates message in conversation and deletes the current contact' do
+      it 'updates message in conversation without merging contacts' do
         message = create(:message, account: account, content_type: 'input_email', inbox: web_widget.inbox, conversation: conversation)
         email = Faker::Internet.email
         existing_contact = create(:contact, account: account, email: email, name: 'John Doe')
@@ -278,10 +278,12 @@ RSpec.describe '/api/v1/widget/messages', type: :request do
         expect(response).to have_http_status(:success)
         message.reload
         expect(existing_contact.reload.name).to eq('John Doe')
-        expect { contact.reload }.to raise_error(ActiveRecord::RecordNotFound)
+        expect(message.submitted_email).to eq(email.downcase)
+        expect(contact.reload.email).to be_nil
+        expect(conversation.reload.contact_id).to eq(contact.id)
       end
 
-      it 'ignores the casing of email, updates message in conversation and deletes the current contact' do
+      it 'ignores the casing of email, updates message in conversation without merging contacts' do
         message = create(:message, content_type: 'input_email', account: account, inbox: web_widget.inbox, conversation: conversation)
         email = Faker::Internet.email
         create(:contact, account: account, email: email)
@@ -293,7 +295,9 @@ RSpec.describe '/api/v1/widget/messages', type: :request do
 
         expect(response).to have_http_status(:success)
         message.reload
-        expect { contact.reload }.to raise_error(ActiveRecord::RecordNotFound)
+        expect(message.submitted_email).to eq(email.downcase)
+        expect(contact.reload.email).to be_nil
+        expect(conversation.reload.contact_id).to eq(contact.id)
       end
     end
   end

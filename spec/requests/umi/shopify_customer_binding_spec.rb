@@ -90,16 +90,17 @@ RSpec.describe 'Shopify customer binding through generic contact writers', type:
     end
   end
 
-  describe 'website widget' do
+  describe 'website widget and public inbox' do
     let(:web_widget) { create(:channel_widget, account: account) }
     let(:contact_inbox) { create(:contact_inbox, contact: contact, inbox: web_widget.inbox) }
     let(:token) { Widget::TokenService.new(payload: { source_id: contact_inbox.source_id, inbox_id: web_widget.inbox.id }).generate_token }
 
-    it 'never lets a visitor claim a Shopify customer, and keeps what the contact already carries' do
+    it 'filters Shopify keys while accepting other attributes from a signed visitor' do
+      signature = OpenSSL::HMAC.hexdigest('sha256', web_widget.hmac_token, 'visitor-1')
       contact.update!(additional_attributes: { 'company_name' => 'ACME', 'shopify_orders_count' => 3 })
 
       patch '/api/v1/widget/contact', headers: { 'X-Auth-Token' => token }, as: :json,
-                                      params: { website_token: web_widget.website_token,
+                                      params: { website_token: web_widget.website_token, identifier: 'visitor-1', identifier_hash: signature,
                                                 additional_attributes: { shopify_customer_id: 42, shopify_tags: 'vip', shopify_orders_count: 99,
                                                                          description: 'from widget' } }
 
@@ -118,6 +119,9 @@ RSpec.describe 'Shopify customer binding through generic contact writers', type:
       let(:visitor_phone) { '+66800000002' }
       let(:linked_details) { { 'email' => 'buyer@example.com', 'phone_number' => '+66800000001' } }
       let(:headers) { { 'X-Auth-Token' => token } }
+      let(:api) { create(:channel_api, account: account) }
+      let(:api_session) { create(:contact_inbox, contact: contact, inbox: api.inbox) }
+      let(:endpoint) { "/public/api/v1/inboxes/#{api.identifier}/contacts/#{api_session.source_id}" }
 
       def carriers
         Contact.where(account_id: account.id).where("additional_attributes ->> 'shopify_customer_id' = '42'").pluck(:id)
@@ -126,8 +130,7 @@ RSpec.describe 'Shopify customer binding through generic contact writers', type:
       it 'keeps the linked contact when both email and phone are sent' do
         phone_contact = create(:contact, account: account, name: 'Visitor', phone_number: visitor_phone)
 
-        patch '/api/v1/widget/contact', headers: headers, as: :json,
-                                        params: { website_token: web_widget.website_token, email: 'buyer@example.com', phone_number: visitor_phone }
+        patch endpoint, as: :json, params: { email: 'buyer@example.com', phone_number: visitor_phone }
 
         expect(response).to have_http_status(:success)
         expect(carriers).to eq([linked.id])
@@ -152,8 +155,7 @@ RSpec.describe 'Shopify customer binding through generic contact writers', type:
         create(:contact, account: account, name: 'Visitor', phone_number: visitor_phone)
 
         with_modified_env UMI_CUSTOMER_CONTEXT_ACCOUNT_IDS: account.id.to_s do
-          patch '/api/v1/widget/contact', headers: headers, as: :json,
-                                          params: { website_token: web_widget.website_token, email: 'buyer@example.com', phone_number: visitor_phone }
+          patch endpoint, as: :json, params: { email: 'buyer@example.com', phone_number: visitor_phone }
         end
 
         expect(response).to have_http_status(:success)
@@ -166,7 +168,8 @@ RSpec.describe 'Shopify customer binding through generic contact writers', type:
         contact_inbox.update!(contact: linked)
 
         patch '/api/v1/widget/contact', headers: headers, as: :json,
-                                        params: { website_token: web_widget.website_token, identifier: 'visitor-1' }
+                                        params: { website_token: web_widget.website_token, identifier: 'visitor-1',
+                                                  identifier_hash: OpenSSL::HMAC.hexdigest('sha256', web_widget.hmac_token, 'visitor-1') }
 
         expect(response).to have_http_status(:success)
         expect(carriers).to eq([linked.id])
@@ -174,8 +177,7 @@ RSpec.describe 'Shopify customer binding through generic contact writers', type:
       end
 
       it 'keeps the stored phone' do
-        patch '/api/v1/widget/contact', headers: headers, as: :json,
-                                        params: { website_token: web_widget.website_token, email: 'buyer@example.com', phone_number: visitor_phone }
+        patch endpoint, as: :json, params: { email: 'buyer@example.com', phone_number: visitor_phone }
 
         expect(response).to have_http_status(:success)
         expect(linked.reload.attributes).to include(linked_details)
@@ -185,7 +187,7 @@ RSpec.describe 'Shopify customer binding through generic contact writers', type:
         other = create(:contact, account: account, email: 'visitor@example.com')
 
         ['buyer@example.com', 'visitor@example.com', 'unused@example.com'].each do |email|
-          patch '/api/v1/widget/contact', headers: headers, as: :json, params: { website_token: web_widget.website_token, email: email }
+          patch endpoint, as: :json, params: { email: email }
           expect(response).to have_http_status(:success)
         end
 
@@ -197,9 +199,7 @@ RSpec.describe 'Shopify customer binding through generic contact writers', type:
       it 'keeps a blank email blank' do
         linked.update!(email: nil)
 
-        patch '/api/v1/widget/contact', headers: headers, as: :json,
-                                        params: { website_token: web_widget.website_token, email: 'visitor@example.com',
-                                                  phone_number: '+66800000001' }
+        patch endpoint, as: :json, params: { email: 'visitor@example.com', phone_number: '+66800000001' }
 
         expect(response).to have_http_status(:success)
         expect(carriers).to eq([linked.id])
@@ -217,13 +217,13 @@ RSpec.describe 'Shopify customer binding through generic contact writers', type:
           contact.update!(saved)
 
           with_modified_env UMI_CUSTOMER_CONTEXT_ACCOUNT_IDS: (customer_context ? account.id.to_s : nil) do
-            patch '/api/v1/widget/contact', headers: headers, as: :json, params: typed.merge(website_token: web_widget.website_token)
+            patch endpoint, as: :json, params: typed
           end
 
           expect(response).to have_http_status(:success)
           expect(linked.reload.attributes.symbolize_keys).to include(blank)
           expect(linked.additional_attributes).to include('shopify_customer_id' => '42')
-          expect(contact_inbox.reload.contact_id).to eq(linked.id)
+          expect(api_session.reload.contact_id).to eq(linked.id)
           expect(Contact.exists?(contact.id)).to be(false)
         end
       end
@@ -256,26 +256,20 @@ RSpec.describe 'Shopify customer binding through generic contact writers', type:
         linked.update!(phone_number: nil, additional_attributes: {})
         contact.update!(phone_number: visitor_phone)
 
-        patch '/api/v1/widget/contact', headers: headers, as: :json,
-                                        params: { website_token: web_widget.website_token, email: 'buyer@example.com' }
+        patch endpoint, as: :json, params: { email: 'buyer@example.com' }
 
         expect(linked.reload.phone_number).to eq(visitor_phone)
       end
 
       it 'still recognises a linked contact by its email' do
-        patch '/api/v1/widget/contact', headers: headers, as: :json,
-                                        params: { website_token: web_widget.website_token, email: 'buyer@example.com' }
+        patch endpoint, as: :json, params: { email: 'buyer@example.com' }
 
         expect(response).to have_http_status(:success)
-        expect(contact_inbox.reload.contact_id).to eq(linked.id)
+        expect(api_session.reload.contact_id).to eq(linked.id)
         expect(carriers).to eq([linked.id])
       end
     end
 
-    # A visitor who submits someone else's email is merged into that contact.
-    # Marking that contact erased would keep its Shopify customer from ever
-    # being bound again, so visitor input carrying UMI technical keys is
-    # refused outright (Umi::Funnel::CustomerBoundary), whatever else it sets.
     %w[umi_profile_redacted umi_klaviyo_profile_id umi_klaviyo_binding umi_klaviyo_sync umi_customer_projection].each do |key|
       it "refuses visitor input carrying #{key}" do
         contact.update!(additional_attributes: { 'company_name' => 'ACME', 'umi_klaviyo_profile_id' => 'kl-1' })

@@ -650,6 +650,8 @@ Git ancestry but is not a supported operator workflow.
 
 | 101 | Compact contact in website visitor payloads | `umi/app/services/visitor_contact_payload.rb`, `umi/app/controllers/visitor_contact_boundary.rb`, `umi/app/jobs/visitor_contact_broadcast.rb`, `config/initializers/zz_umi_visitor_contact_payload.rb`, `spec/requests/umi/{visitor_contact_payload,customer_boundary}_spec.rb`, `spec/controllers/api/v1/widget/conversations_controller_spec.rb` | Widget JSON responses and live updates for website visitors identify the contact by id, and the contact summary answers whether there is an identifier instead of returning it. The managed customer-context filter now also applies to update events, which the broadcast job reloads, for every customer stream. Staff payloads, the public inbox API and its live contact details are unchanged. Upstream request examples that read contact fields from the response now read the saved contact. | Upstream returns a compact contact to widget sessions. |
 
+| 102 | Keep website chats on their session contact | `umi/app/controllers/widget_contact_policy.rb`, `config/initializers/zz_umi_{widget_contact_policy,customer_context}.rb`, removal of `umi/app/controllers/funnel/customer_widget_contact.rb`, widget and UMI request specs | Unsigned profile input cannot identify or edit a contact. Keep storefront entry attribution, save email answers in chat only, refuse visitor transcripts and scope meetings to public session messages. | Upstream offers equivalent widget controls while retaining signed identification and storefront attribution. |
+
 <!-- Add new patches here as commits, newest last. -->
 
 Patch 97 also supports allowlisted WebWidget inboxes. The ledger commits one public message with a

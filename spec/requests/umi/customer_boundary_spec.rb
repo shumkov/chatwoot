@@ -34,6 +34,7 @@ RSpec.describe 'Customer context public boundaries', type: :request do
   end
 
   it 'does not reveal imported purchase or role facts after an unverified visitor supplies a customer email' do
+    contact.update!(email: 'buyer@example.com', custom_attributes: { size: 'M', temporary: true })
     with_modified_env UMI_CUSTOMER_CONTEXT_ACCOUNT_IDS: account.id.to_s, UMI_FUNNEL_KLAVIYO_ACCOUNT_ID: account.id.to_s do
       patch '/api/v1/widget/contact', headers: headers, as: :json,
                                       params: { website_token: widget.website_token, email: 'buyer@example.com',
@@ -55,14 +56,14 @@ RSpec.describe 'Customer context public boundaries', type: :request do
       expect(response).to have_http_status(:success)
       expect(response.parsed_body).to eq('id' => contact.id)
       expect(contact.reload.custom_attributes).to include('size' => 'M')
-      expect(contact.custom_attributes).not_to have_key('temporary')
+      expect(contact.custom_attributes).to have_key('temporary')
     end
   end
 
-  it 'allows normal pre-chat fields and removes internal state from widget message history' do
+  it 'allows only the entry source and removes internal state from widget message history' do
     patch '/api/v1/widget/contact', headers: headers, as: :json,
-                                    params: { website_token: widget.website_token, custom_attributes: { size: 'M' },
-                                              additional_attributes: { entry_source: 'product' } }
+                                    params: { website_token: widget.website_token, custom_attributes: { size: 'M', entry_source: 'product' },
+                                              additional_attributes: { entry_source: 'ignored' } }
     expect(response).to have_http_status(:success)
     conversation = create(:conversation, account: account, inbox: widget.inbox, contact: contact, contact_inbox: contact_inbox)
     message = create(:message, :incoming, conversation: conversation, account: account, sender: contact)
@@ -70,8 +71,8 @@ RSpec.describe 'Customer context public boundaries', type: :request do
     expect(response).to have_http_status(:success)
     expect(response.parsed_body['payload']).to include(a_hash_including('id' => message.id, 'content' => message.content,
                                                                         'sender' => { 'id' => contact.id, 'type' => 'contact' }))
-    expect(contact.reload.custom_attributes).to include('size' => 'M')
-    expect(contact.additional_attributes).to include('entry_source' => 'product')
+    expect(contact.reload.custom_attributes).to eq('entry_source' => 'product')
+    expect(contact.additional_attributes).to include('entry_source' => 'store')
     expect(response.body).not_to include('umi_klaviyo_sync', 'baseline', 'actor_id', 'entry_source')
   end
 

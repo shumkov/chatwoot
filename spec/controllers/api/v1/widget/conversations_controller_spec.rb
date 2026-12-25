@@ -62,7 +62,7 @@ RSpec.describe '/api/v1/widget/conversations/toggle_typing', type: :request do
   end
 
   describe 'POST /api/v1/widget/conversations' do
-    it 'creates a conversation with correct details' do
+    it 'creates a conversation without copying contact details' do
       post '/api/v1/widget/conversations',
            headers: { 'X-Auth-Token' => token },
            params: conversation_params,
@@ -72,9 +72,9 @@ RSpec.describe '/api/v1/widget/conversations/toggle_typing', type: :request do
       json_response = response.parsed_body
       expect(json_response['id']).not_to be_nil
       saved_contact = Contact.find(json_response['contact']['id'])
-      expect(saved_contact.email).to eq 'contact-email@chatwoot.com'
-      expect(saved_contact.phone_number).to eq '+919745313456'
-      expect(saved_contact.name).to eq 'contact-name'
+      expect(saved_contact.email).to be_nil
+      expect(saved_contact.phone_number).to be_nil
+      expect(saved_contact.name).to eq contact.name
     end
 
     it 'creates a conversation with correct message and custom attributes' do
@@ -109,7 +109,7 @@ RSpec.describe '/api/v1/widget/conversations/toggle_typing', type: :request do
       expect(json_response['id']).not_to be_nil
       saved_contact = Contact.find(json_response['contact']['id'])
       expect(saved_contact.email).to be_nil
-      expect(saved_contact.name).to eq 'alphy'
+      expect(saved_contact.name).to eq contact.name
       expect(json_response['messages'][0]['content']).to eq 'This is a test message'
     end
 
@@ -135,14 +135,14 @@ RSpec.describe '/api/v1/widget/conversations/toggle_typing', type: :request do
       expect(response).to have_http_status(:success)
       json_response = response.parsed_body
       expect(json_response['id']).not_to be_nil
-      expect(json_response['contact']['id']).to eq existing_contact.id
+      expect(json_response['contact']['id']).to eq contact.id
       expect(existing_contact.reload.name).not_to eq 'contact-name'
-      expect(existing_contact.phone_number).to eq '+919745313456'
+      expect(existing_contact.phone_number).to be_nil
       expect(json_response['custom_attributes']['order_id']).to eq '12345'
       expect(json_response['messages'][0]['content']).to eq 'This is a test message'
     end
 
-    it 'saves contact custom attributes on the widget contact' do
+    it 'ignores contact custom attributes' do
       post '/api/v1/widget/conversations',
            headers: { 'X-Auth-Token' => token },
            params: {
@@ -159,10 +159,10 @@ RSpec.describe '/api/v1/widget/conversations/toggle_typing', type: :request do
            as: :json
 
       expect(response).to have_http_status(:success)
-      expect(contact.reload.custom_attributes['cpf']).to eq('123.456.789-09')
+      expect(contact.reload.custom_attributes['cpf']).to be_nil
     end
 
-    it 'saves contact custom attributes on the surviving contact when merged into an existing contact' do
+    it 'keeps both profiles intact when the email is known' do
       existing_contact = create(:contact, account: account, email: 'contact-email@chatwoot.com', custom_attributes: { 'cpf' => 'old-value' })
 
       post '/api/v1/widget/conversations',
@@ -181,10 +181,8 @@ RSpec.describe '/api/v1/widget/conversations/toggle_typing', type: :request do
            as: :json
 
       expect(response).to have_http_status(:success)
-      # the widget contact is merged into the existing contact; the freshly
-      # submitted value must land on the surviving contact and win over stale data
-      expect(Contact.exists?(contact.id)).to be(false)
-      expect(existing_contact.reload.custom_attributes['cpf']).to eq('123.456.789-09')
+      expect(Contact.exists?(contact.id)).to be(true)
+      expect(existing_contact.reload.custom_attributes['cpf']).to eq('old-value')
     end
 
     it 'doesnt not add phone number if the invalid phone number is provided' do
@@ -250,21 +248,18 @@ RSpec.describe '/api/v1/widget/conversations/toggle_typing', type: :request do
   end
 
   describe 'POST /api/v1/widget/conversations/transcript' do
-    context 'with a conversation' do
-      it 'sends transcript email' do
-        contact.update(email: 'test@test.com')
-        mailer = double
-        allow(ConversationReplyMailer).to receive(:with).and_return(mailer)
-        allow(mailer).to receive(:conversation_transcript)
+    [true, false].each do |verified|
+      it "refuses transcripts without sending mail when verified is #{verified}" do
+        contact.update!(email: 'test@test.com')
+        contact_inbox.update!(hmac_verified: verified)
+        expect(ConversationReplyMailer).not_to receive(:with)
 
         post '/api/v1/widget/conversations/transcript',
              headers: { 'X-Auth-Token' => token },
              params: { website_token: web_widget.website_token },
              as: :json
 
-        expect(response).to have_http_status(:success)
-        expect(mailer).to have_received(:conversation_transcript).with(conversation, 'test@test.com')
-        contact.update(email: nil)
+        expect(response).to have_http_status(:forbidden)
       end
     end
   end
