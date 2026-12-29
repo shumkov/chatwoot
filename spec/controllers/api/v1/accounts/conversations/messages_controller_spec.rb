@@ -98,6 +98,86 @@ RSpec.describe 'Conversation Messages API', type: :request do
         expect(conversation.messages.last.attachments.first.file_type).to eq('image')
       end
 
+      context 'when the WhatsApp Cloud reply window is closed' do
+        let(:inbox) do
+          create(:channel_whatsapp, account: account, provider: 'whatsapp_cloud', validate_provider_config: false, sync_templates: false).inbox
+        end
+        let(:message_url) { api_v1_account_conversation_messages_url(account_id: account.id, conversation_id: conversation.display_id) }
+        let(:headers) { agent.create_new_auth_token }
+
+        before do
+          create(:message, account: account, conversation: conversation, created_at: 22.days.ago)
+        end
+
+        it 'rejects free text before saving or enqueuing a reply' do
+          expect(conversation).not_to be_can_reply
+
+          assert_no_enqueued_jobs(only: SendReplyJob) do
+            post message_url, params: { content: 'Free-text reply', private: false, echo_id: 'dashboard-reply' }, headers: headers, as: :json
+          end
+
+          expect(response).to have_http_status(:unprocessable_entity)
+          expect(response.parsed_body['error']).to eq('The 24-hour WhatsApp reply window has closed. Send an approved WhatsApp template to reply.')
+          expect(conversation.messages.outgoing).to be_empty
+        end
+
+        it 'accepts a private note' do
+          post message_url, params: { content: 'Staff note', private: true }, headers: headers, as: :json
+
+          expect(response).to have_http_status(:success)
+          expect(conversation.messages.last).to be_private
+        end
+
+        it 'accepts an outgoing message mirrored from WhatsApp' do
+          post message_url, params: { content: 'Mirrored reply', source_id: 'wamid.mirrored' }, headers: headers, as: :json
+
+          expect(response).to have_http_status(:success)
+          expect(conversation.messages.outgoing.sole.source_id).to eq('wamid.mirrored')
+        end
+
+        it 'accepts a template reply' do
+          template = { name: 'sample_shipping_confirmation', language: 'en_US' }
+          post message_url, params: { content: 'Shipping confirmation', template_params: template }, headers: headers, as: :json
+
+          expect(response).to have_http_status(:success)
+          expect(conversation.messages.last.additional_attributes['template_params']).to eq(template.stringify_keys)
+        end
+
+        it 'accepts activity messages' do
+          post message_url, params: { content: 'Activity', message_type: 'activity' }, headers: headers, as: :json
+
+          expect(response).to have_http_status(:success)
+          expect(conversation.messages.last).to be_activity
+        end
+
+        it 'allows outgoing call status bubbles, which are not delivered as replies' do
+          post message_url, params: { content: 'Call status', content_type: 'voice_call' }, headers: headers, as: :json
+
+          expect(response).to have_http_status(:success)
+          expect(conversation.messages.last).to be_voice_call
+        end
+
+        it 'accepts free text once a customer message reopens the window' do
+          create(:message, account: account, conversation: conversation)
+
+          post message_url, params: { content: 'Free-text reply', private: false }, headers: headers, as: :json
+
+          expect(response).to have_http_status(:success)
+          expect(conversation.messages.last).to be_outgoing
+        end
+
+        it 'publishes the last incoming timestamp even if the latest message is outgoing' do
+          last_incoming = conversation.last_incoming_message
+          create(:message, :bot_message, account: account, conversation: conversation)
+
+          get api_v1_account_conversation_url(account_id: account.id, id: conversation.display_id), headers: headers
+
+          expect(response).to have_http_status(:success)
+          expect(response.parsed_body).to include('can_reply' => false, 'whatsapp_last_incoming_at' => last_incoming.created_at.to_i)
+          expect(conversation.push_event_data).to include(can_reply: false, whatsapp_last_incoming_at: last_incoming.created_at.to_i)
+        end
+      end
+
       context 'when api inbox' do
         let(:api_channel) { create(:channel_api, account: account) }
         let(:api_inbox) { create(:inbox, channel: api_channel, account: account) }

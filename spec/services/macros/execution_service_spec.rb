@@ -12,6 +12,24 @@ RSpec.describe Macros::ExecutionService, type: :service do
   end
 
   describe '#perform' do
+    context 'when a macro sends a message after the WhatsApp Cloud reply window closes' do
+      let(:inbox) do
+        create(:channel_whatsapp, account: account, provider: 'whatsapp_cloud', validate_provider_config: false, sync_templates: false).inbox
+      end
+      let(:conversation) { create(:conversation, account: account, inbox: inbox) }
+      let(:macro) { create(:macro, account: account, actions: [{ action_name: 'send_message', action_params: ['Macro reply'] }]) }
+
+      it 'keeps the outgoing message visible in the conversation' do
+        create(:message, account: account, conversation: conversation, created_at: 22.days.ago)
+        expect(conversation).not_to be_can_reply
+
+        service.perform
+
+        message = conversation.messages.outgoing.sole
+        expect(message).to have_attributes(content: 'Macro reply', private: false)
+      end
+    end
+
     context 'when actions are present' do
       before do
         allow(macro).to receive(:actions).and_return([

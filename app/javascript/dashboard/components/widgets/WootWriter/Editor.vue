@@ -437,7 +437,7 @@ function handleClickOutside(event) {
   showSelectionMenu.value = false;
 }
 
-function reloadState(content = props.modelValue) {
+function reloadState(content = props.modelValue, { focus = true } = {}) {
   const unrefContent = unref(content);
   state = createState(
     unrefContent,
@@ -448,7 +448,7 @@ function reloadState(content = props.modelValue) {
   );
 
   editorView.updateState(state);
-  focusEditor(unrefContent);
+  if (focus) focusEditor(unrefContent);
 }
 
 function addSignature() {
@@ -813,7 +813,11 @@ watch(
 
 watch(
   computed(() => props.disabled),
-  () => editorView?.setProps({})
+  () => {
+    if (editorView) {
+      reloadState(props.modelValue, { focus: editorView.hasFocus() });
+    }
+  }
 );
 
 watch(

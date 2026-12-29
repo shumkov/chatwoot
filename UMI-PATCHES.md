@@ -652,6 +652,8 @@ Git ancestry but is not a supported operator workflow.
 
 | 102 | Keep website chats on their session contact | `umi/app/controllers/widget_contact_policy.rb`, `config/initializers/zz_umi_{widget_contact_policy,customer_context}.rb`, removal of `umi/app/controllers/funnel/customer_widget_contact.rb`, widget and UMI request specs | Unsigned profile input cannot identify or edit a contact. Keep storefront entry attribution, save email answers in chat only, refuse visitor transcripts and scope meetings to public session messages. | Upstream offers equivalent widget controls while retaining signed identification and storefront attribution. |
 
+| 103 | Stop free-text replies after the WhatsApp window expires | `config/initializers/zz_umi_message_whatsapp_window.rb`, `umi/app/controllers/conversations/whatsapp_reply_window.rb`, conversation JSON partial, `ReplyBox.vue`, `WootWriter/Editor.vue`, dashboard send action, English locales and focused specs | The native WhatsApp composer tracks the last incoming message even when its history is paginated. At the 24-hour cutoff, it disables free text and shows the closed-window guidance. The conversation messages endpoint returns an actionable error for a new public session reply after expiry. Staff can still use private notes and approved templates. | Upstream enforces the native WhatsApp reply window at submission and expires an open composer without a page refresh. |
+
 <!-- Add new patches here as commits, newest last. -->
 
 Patch 97 also supports allowlisted WebWidget inboxes. The ledger commits one public message with a
