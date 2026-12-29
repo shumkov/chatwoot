@@ -262,6 +262,25 @@ describe('#actions', () => {
     });
   });
 
+  describe('#createPendingMessageAndSend', () => {
+    it('propagates the server rejection to the composer', async () => {
+      const error = {
+        response: { data: { error: 'Send an approved WhatsApp template.' } },
+      };
+      const delivery = Promise.reject(error);
+      // The caller cannot observe this rejection while the action detaches it.
+      delivery.catch(() => {});
+      const send = vi.fn().mockReturnValue(delivery);
+
+      await expect(
+        actions.createPendingMessageAndSend(
+          { dispatch: send },
+          { conversationId: 1, message: 'Free-text reply' }
+        )
+      ).rejects.toBe(error);
+    });
+  });
+
   describe('#addMessage', () => {
     it('sends correct mutations if message is incoming', () => {
       const message = {

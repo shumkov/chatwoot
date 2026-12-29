@@ -1,5 +1,6 @@
 <script>
 import { defineAsyncComponent, useTemplateRef } from 'vue';
+import { useTimestamp } from '@vueuse/core';
 import { mapGetters } from 'vuex';
 import { useAlert } from 'dashboard/composables';
 import { useUISettings } from 'dashboard/composables/useUISettings';
@@ -20,7 +21,7 @@ import QuotedEmailPreview from './QuotedEmailPreview.vue';
 import { REPLY_EDITOR_MODES } from 'dashboard/components/widgets/WootWriter/constants';
 import WootMessageEditor from 'dashboard/components/widgets/WootWriter/Editor.vue';
 import AudioRecorder from 'dashboard/components/widgets/WootWriter/AudioRecorder.vue';
-import { AUDIO_FORMATS } from 'shared/constants/messages';
+import { AUDIO_FORMATS, MESSAGE_TYPE } from 'shared/constants/messages';
 import { BUS_EVENTS } from 'shared/constants/busEvents';
 import { CMD_AI_ASSIST } from 'dashboard/helper/commandbar/events';
 import {
@@ -53,11 +54,15 @@ import {
 } from 'dashboard/helper/editorHelper';
 import { useCopilotReply } from 'dashboard/composables/useCopilotReply';
 import { useKbd } from 'dashboard/composables/utils/useKbd';
+import { INBOX_TYPES } from 'dashboard/helper/inbox';
+import types from 'dashboard/store/mutation-types';
 import { isFileTypeAllowedForChannel } from 'shared/helpers/FileHelper';
 
 import { LOCAL_STORAGE_KEYS } from 'dashboard/constants/localStorage';
 import { LocalStorage } from 'shared/helpers/localStorage';
 import { emitter } from 'shared/helpers/mitt';
+
+const WHATSAPP_REPLY_WINDOW_MS = 24 * 60 * 60 * 1000;
 const EmojiIconPicker = defineAsyncComponent(
   () =>
     import('dashboard/components-next/emoji-icon-picker/EmojiIconPicker.vue')
@@ -97,6 +102,7 @@ export default {
     const messageEditor = useTemplateRef('messageEditor');
     const copilot = useCopilotReply();
     const shortcutKey = useKbd(['$mod', '+', 'enter']);
+    const currentTime = useTimestamp({ interval: 1000 });
 
     return {
       uiSettings,
@@ -108,6 +114,7 @@ export default {
       messageEditor,
       copilot,
       shortcutKey,
+      currentTime,
     };
   },
   data() {
@@ -446,15 +453,51 @@ export default {
     isDefaultEditorMode() {
       return !this.showAudioRecorderEditor && !this.copilot.isActive.value;
     },
+    whatsappLastIncomingAt() {
+      const { whatsapp_last_incoming_at: lastIncomingAt, messages = [] } =
+        this.currentChat;
+      // New incoming messages can arrive before the conversation data is refreshed.
+      return messages.reduce((latest, message) => {
+        return message.message_type === MESSAGE_TYPE.INCOMING
+          ? Math.max(latest, message.created_at)
+          : latest;
+      }, lastIncomingAt ?? 0);
+    },
+    expiredWhatsAppConversationId() {
+      if (
+        this.channelType === INBOX_TYPES.WHATSAPP &&
+        this.currentChat.can_reply &&
+        this.currentTime >=
+          this.whatsappLastIncomingAt * 1000 + WHATSAPP_REPLY_WINDOW_MS
+      ) {
+        return this.currentChat.id;
+      }
+      return null;
+    },
     isEditorDisabled() {
+      if (
+        this.isOnPrivateNote ||
+        !(this.isAWhatsAppChannel || this.isAPIInbox)
+      ) {
+        return false;
+      }
       return (
-        (this.isAWhatsAppChannel || this.isAPIInbox) &&
-        !this.isOnPrivateNote &&
-        !this.currentChat.can_reply
+        !this.currentChat.can_reply || !!this.expiredWhatsAppConversationId
       );
     },
   },
   watch: {
+    expiredWhatsAppConversationId: {
+      immediate: true,
+      handler(conversationId) {
+        if (!conversationId) return;
+
+        this.$store.commit(types.SET_CONVERSATION_CAN_REPLY, {
+          conversationId,
+          canReply: false,
+        });
+      },
+    },
     currentChat(conversation, oldConversation) {
       const { can_reply: canReply } = conversation;
       if (oldConversation && oldConversation.id !== conversation.id) {
@@ -897,13 +940,14 @@ export default {
       copilotAcceptedMessage = ''
     ) {
       try {
-        await this.$store.dispatch(
+        const delivery = this.$store.dispatch(
           'createPendingMessageAndSend',
           messagePayload
         );
+        this.removeFromDraft();
         emitter.emit(BUS_EVENTS.SCROLL_TO_MESSAGE);
         emitter.emit(BUS_EVENTS.MESSAGE_SENT);
-        this.removeFromDraft();
+        await delivery;
         this.sendMessageAnalyticsData(messagePayload.private, {
           editorMessage,
           copilotAcceptedMessage,
