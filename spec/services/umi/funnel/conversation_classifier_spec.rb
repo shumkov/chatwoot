@@ -133,6 +133,70 @@ RSpec.describe 'Automatic conversation classification' do # rubocop:disable RSpe
       expect(Umi::ConversationEvent.where(event_type: 'classification_evaluated').sole.payload).to include('policy_version' => '8')
     end
 
+    context 'when publishing collaboration label changes' do
+      let(:dispatcher) { Rails.configuration.dispatcher }
+      let(:label_updates) { [] }
+      let(:client) { instance_double(Umi::Funnel::ClassificationClient, classify: collaboration_decision) }
+
+      around do |example|
+        with_modified_env UMI_FUNNEL_CLASSIFIER_MODE: 'auto', UMI_COMMERCE_BRIDGE_USER_ID: bridge.id.to_s,
+                          UMI_CUSTOMER_CONTEXT_ACCOUNT_IDS: account.id.to_s do
+          example.run
+        end
+      end
+
+      before do
+        allow(Umi::Funnel::ClassificationClient).to receive(:new).and_return(client)
+        allow(dispatcher).to receive(:dispatch).and_wrap_original do |dispatch, event, time, data|
+          if event == Conversation::CONVERSATION_UPDATED && data[:conversation] == conversation
+            labels = data[:changed_attributes]&.[]('label_list')
+            label_updates << labels if labels
+          end
+          dispatch.call(event, time, data)
+        end
+      end
+
+      %i[existing new none].each do |role|
+        it "dispatches the collaboration label change with role state #{role}" do
+          if role == :existing
+            conversation.contact.update!(custom_attributes: { 'umi_influencer' => 'yes' })
+            conversation.update!(label_list: ['influencer'])
+            label_updates.clear
+          end
+          collaboration_decision['roles'] << { 'role' => 'umi_influencer', 'evidence_message_ids' => [pitch.id] } unless role == :none
+
+          Umi::Funnel::ConversationClassifier.new(conversation).perform
+
+          prior_labels = role == :none ? [] : ['influencer']
+          expected_labels = prior_labels + ['collaboration_request']
+          expect(conversation.reload.label_list).to match_array(expected_labels)
+          expect(conversation.messages.template.sole.sender).to eq(bridge)
+          expect(label_updates).to match([[match_array(prior_labels), match_array(expected_labels)]])
+        end
+      end
+
+      it 'fills a missing offer on re-evaluation without saving the conversation, dispatching labels or replying again' do
+        collaboration_decision['collaboration_offer'] = ''
+        Umi::Funnel::ConversationClassifier.new(conversation).perform
+        expect(conversation.messages.template.sole.sender).to eq(bridge)
+        follow_up = create(:message, conversation: conversation, account: account, content: 'I can film next week.', created_at: 35.seconds.ago)
+        collaboration_decision['collaboration_offer'] = 'Offers a video in exchange for a gifted dress.'
+        allow(conversation).to receive(:save!).and_call_original
+        allow(Umi::Funnel::CustomerProjection).to receive(:apply!).and_call_original
+
+        expect { Umi::Funnel::ConversationClassifier.new(conversation).perform }
+          .to change { conversation.reload.custom_attributes['umi_collaboration_offer'] }
+          .from(nil).to('Offers a video in exchange for a gifted dress.')
+
+        evaluation = Umi::ConversationEvent.where(conversation_id: conversation.id, event_type: 'classification_evaluated').order(:id).last
+        expect(evaluation.payload).to include('input_message_id' => follow_up.id, 'outcome' => 'applied')
+        expect(conversation.messages.template.count).to eq(1)
+        expect(conversation).not_to have_received(:save!)
+        expect(Umi::Funnel::CustomerProjection).not_to have_received(:apply!)
+        expect(label_updates).to eq([[[], ['collaboration_request']]])
+      end
+    end
+
     it 'still classifies a pitch with an unsafe offer without retaining the raw summary' do
       collaboration_decision['collaboration_offer'] = 'Offers a video for THB 1200.'
       client = instance_double(Umi::Funnel::ClassificationClient, classify: collaboration_decision)

@@ -223,15 +223,11 @@ class Umi::Funnel::ConversationClassifier
     end
     Umi::Funnel::CollaborationOffer.fill!(@conversation, decision.fetch('collaboration_offer')) if topics.include?('collaboration_request')
     topics.each { |title| @conversation.account.labels.find_or_create_by!(title: title) }
-    @conversation.update!(label_list: (@conversation.label_list + topics).uniq)
     roles = decision.fetch('roles').to_h { |role| [role.fetch('role'), 'yes'] }
     Umi::Funnel::CustomerMutation.new(contact, source: 'ai', conversation: @conversation).perform(roles: roles, defer_projection: true) if roles.any?
     changes = []
     changes << "Sales status: #{previous_status} → #{current_status}." if previous_status != current_status
     added = topics - previous_topics
-    if added.include?('collaboration_request') && current_status == 'not_sales' && %w[unevaluated not_sales].include?(previous_status)
-      Umi::CustomerAcknowledgement.acknowledge_collaboration(incoming_messages.find(@watermark))
-    end
     changes << "Topics added: #{added.join(', ')}." if added.any?
     contact.custom_attributes.slice(*Umi::Funnel::Configuration::ROLES.keys).each do |key, value|
       if previous_roles[key] != value
@@ -246,6 +242,12 @@ class Umi::Funnel::ConversationClassifier
                                              text: changes.join("\n"), kind: 'classification_applied', input_message_id: @watermark,
                                              configuration: Umi::Funnel::ClassificationClient.configuration_digest(@configuration)
                                            })
+    # The conversation update event reads the last save's changes after commit.
+    @conversation.update!(label_list: @conversation.label_list | added) if added.any?
+
+    return unless added.include?('collaboration_request') && current_status == 'not_sales' && %w[unevaluated not_sales].include?(previous_status)
+
+    Umi::CustomerAcknowledgement.acknowledge_collaboration(incoming_messages.find(@watermark))
   end
 end
 # rubocop:enable Metrics/AbcSize, Metrics/ClassLength, Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/PerceivedComplexity
