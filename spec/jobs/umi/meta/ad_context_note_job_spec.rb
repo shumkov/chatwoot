@@ -79,7 +79,7 @@ describe Umi::Meta::AdContextNoteJob do
     [
       ['an agent-sent reply stamps the first reply', { sender_is_user: true }],
       ['a later agent reply clears waiting_since', { sender_is_user: true, first_reply: true }],
-      ['an external echo counts as a human response', { echo: true }]
+      ['a manual external echo clears waiting_since', { echo: true }]
     ].each do |name, mutation|
       it "would break if the note were not private: #{name}" do
         conversation.update!(waiting_since: inbound.created_at,
@@ -87,7 +87,10 @@ describe Umi::Meta::AdContextNoteJob do
         attributes = { account_id: account.id, inbox_id: inbox.id, message_type: :outgoing,
                        private: false, content: 'x' }
         attributes[:sender] = create(:user, account: account, role: :agent) if mutation[:sender_is_user]
-        attributes[:content_attributes] = { external_echo: true } if mutation[:echo]
+        if mutation[:echo]
+          attributes[:content_attributes] = { external_echo: true }
+          attributes[:created_at] = inbound.created_at + 1.minute
+        end
 
         conversation.messages.create!(attributes)
 

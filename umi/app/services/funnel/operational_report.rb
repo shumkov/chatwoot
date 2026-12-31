@@ -67,10 +67,12 @@ class Umi::Funnel::OperationalReport
 
   def collect(conversation, row)
     window_messages = conversation.messages.where(account_id: @account.id, message_type: %i[incoming outgoing]).where(created_at: ..@as_of)
-                                  .reorder(:created_at, :id).includes(:sender).to_a
+                                  .reorder(:created_at, :id).includes(:sender, :inbox).to_a
     messages = window_messages.reject(&:private?)
     return unless messages.any? { |message| message.incoming? && message.created_at < @until_time }
-    return if @include_evidence && !relevant_to_evidence_period?(messages)
+
+    human_responses = Umi::ExternalEchoSequence.human_responses(messages)
+    return if @include_evidence && !relevant_to_evidence_period?(messages, human_responses)
 
     coverage = row[:coverage]
     coverage[:inspected_conversations] += 1
@@ -95,7 +97,7 @@ class Umi::Funnel::OperationalReport
         waiting ||= { start: message.created_at, finish: nil, start_message_id: message.id, incoming_message_ids: [], incoming_messages: [] }
         waiting[:incoming_message_ids] << message.id
         waiting[:incoming_messages] << { id: message.id, created_at: message.created_at }
-      elsif waiting && !message.failed? && !message.send(:bot_response?) && message.send(:human_response?)
+      elsif waiting && !message.failed? && !message.send(:bot_response?) && human_responses.fetch(message.id)
         episodes << waiting.merge(finish: message.created_at, reply_message_id: message.id)
         waiting = nil
       end
@@ -126,7 +128,7 @@ class Umi::Funnel::OperationalReport
     end
   end
 
-  def relevant_to_evidence_period?(messages)
+  def relevant_to_evidence_period?(messages, human_responses)
     return true if messages.any? { |message| message.incoming? && message.created_at >= @effective_from && message.created_at < @until_time }
 
     # Older threads matter only while a public incoming still waits at the observation cutoff.
@@ -134,7 +136,7 @@ class Umi::Funnel::OperationalReport
       if message.incoming?
         message.created_at < @until_time && !message.auto_reply_email?
       else
-        !message.failed? && !message.send(:bot_response?) && message.send(:human_response?)
+        !message.failed? && !message.send(:bot_response?) && human_responses.fetch(message.id)
       end
     end
     last_response&.incoming? && last_response.created_at >= @boundary

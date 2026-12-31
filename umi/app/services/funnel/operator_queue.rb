@@ -149,6 +149,7 @@ class Umi::Funnel::OperatorQueue
     messages = Message.where(conversation_id: ids, created_at: ..@as_of)
                       .select(*fields).reorder(:created_at, :id).preload(:sender, :inbox).to_a
     @messages = messages.group_by(&:conversation_id)
+    load_human_responses
     load_windows(conversations)
     @resolved_at = ReportingEvent.where(account_id: @account_id, conversation_id: ids, name: 'conversation_resolved',
                                         event_end_time: ..@as_of).group(:conversation_id).maximum(:event_end_time)
@@ -160,6 +161,12 @@ class Umi::Funnel::OperatorQueue
     orders = @orders.values.flatten
     @financial = Umi::ShopifyOrderFinancialState.where(account_id: @account_id, shopify_order_id: orders.map(&:shopify_order_id), redacted_at: nil)
                                                 .order(:id).to_a.index_by { |state| [state.shop_domain, state.shopify_order_id] }
+  end
+
+  def load_human_responses
+    @human_responses = @messages.each_value.with_object({}) do |thread, responses|
+      responses.merge!(Umi::ExternalEchoSequence.human_responses(thread))
+    end
   end
 
   def load_windows(conversations)
@@ -186,7 +193,7 @@ class Umi::Funnel::OperatorQueue
     # Message's store coder wraps its JSON as a string; select only timer, ad-origin and draft-note facts, never
     # embedded email bodies or draft marker content.
     attributes = "CASE WHEN json_typeof(content_attributes) = 'string' THEN (content_attributes #>> '{}')::json ELSE content_attributes END"
-    keys = %w[deleted umi_recovered external_created_at automation_rule_id external_echo shumabit_bridge referral meta_source_timestamp]
+    keys = %w[deleted umi_recovered external_created_at automation_rule_id external_echo auto_reply shumabit_bridge referral meta_source_timestamp]
     pairs = keys.map { |key| "'#{key}', (#{attributes}) -> '#{key}'" }
     pairs << "'email', json_build_object('auto_reply', (#{attributes}) #> '{email,auto_reply}')"
     pairs << "'shumabit_draft_object', json_typeof((#{attributes}) -> 'shumabit_draft') = 'object'"
@@ -229,7 +236,7 @@ class Umi::Funnel::OperatorQueue
     message = visible_messages(conversation).find do |item|
       next false if item.created_at < @since || item.private? || item.content_attributes['umi_recovered'] == true
 
-      (item.incoming? && !item.auto_reply_email?) || (item.outgoing? && !item.send(:bot_response?) && item.send(:human_response?))
+      (item.incoming? && !item.auto_reply_email?) || (item.outgoing? && !item.send(:bot_response?) && @human_responses.fetch(item.id))
     end
     message&.created_at&.utc&.iso8601(6)
   end
@@ -300,7 +307,7 @@ class Umi::Funnel::OperatorQueue
   end
 
   def successful_human?(message)
-    message.outgoing? && !message.private? && !message.failed? && !message.send(:bot_response?) && message.send(:human_response?)
+    message.outgoing? && !message.private? && !message.failed? && !message.send(:bot_response?) && @human_responses.fetch(message.id)
   end
 
   def visible_messages(conversation)
@@ -328,7 +335,7 @@ class Umi::Funnel::OperatorQueue
     visible_messages(conversation).map do |message|
       { id: message.id, created_at: message.created_at.utc.iso8601(6), direction: message.message_type, private: message.private?,
         delivery_status: message.failed? ? 'failed' : 'sent',
-        human: message.send(:human_response?) && !message.send(:bot_response?),
+        human: @human_responses.fetch(message.id) && !message.send(:bot_response?),
         auto_reply: message.auto_reply_email?,
         content: digest_content ? message[:content_digest] : message.content.to_s,
         attachment_types: Array(@attachments[message.id]).map(&:file_type),
