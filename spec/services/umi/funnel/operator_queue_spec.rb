@@ -163,6 +163,129 @@ RSpec.describe 'Umi::Funnel::OperatorQueue' do
     end
   end
 
+  describe 'Meta external echoes', :aggregate_failures, :committed do
+    let(:inbox) { create(:inbox, account: account, channel: create(:channel_facebook_page, account: account)) }
+
+    before do
+      stub_request(:delete, /graph.facebook.com/)
+    end
+
+    def incoming_at(time)
+      conversation.update!(waiting_since: nil) if conversation.messages.empty?
+      create(:message, account: account, conversation: conversation, sender: conversation.contact, created_at: time)
+    end
+
+    def staff_reply_at(time)
+      create(:message, account: account, conversation: conversation, message_type: :outgoing, sender: agent, created_at: time)
+    end
+
+    def echo_at(time, **attributes)
+      Message.create!(account: account, inbox: inbox, conversation: conversation, message_type: :outgoing, created_at: time,
+                      content: 'Reply from Meta', content_attributes: { external_echo: true, **attributes })
+    end
+
+    def expect_waiting_for(incoming)
+      expect(conversation.reload.waiting_since).to eq(incoming.created_at)
+      expect(queue.index[:conversations].sole[:waiting]).to include(message_id: incoming.id)
+    end
+
+    def expect_answered
+      expect(conversation.reload.waiting_since).to be_nil
+      expect(queue.index[:conversations].sole[:waiting]).to be_nil
+    end
+
+    it 'keeps a first inbound waiting after one quick echo' do
+      incoming = incoming_at(start)
+      echo = echo_at(start + 15.seconds)
+
+      expect_waiting_for(incoming)
+      expect(conversation.first_reply_created_at).to be_nil
+      expect(queue.show(conversation.display_id)[:conversation][:messages].last).to include(id: echo.id, human: false)
+    end
+
+    it 'keeps the second and third quick echoes from clearing the inbound' do
+      incoming = incoming_at(start)
+      [2, 5, 12].each { |seconds| echo_at(start + seconds.seconds) }
+
+      expect_waiting_for(incoming)
+      expect(queue.show(conversation.display_id)[:conversation][:messages].drop(1)).to all(include(human: false))
+    end
+
+    it 'keeps the earlier inbound waiting after a customer unsends the inbound that triggered the echo' do
+      first = incoming_at(start)
+      unsent = incoming_at(start + 1.minute)
+      echo = echo_at(start + 62.seconds)
+      expect_waiting_for(first)
+
+      unsent.update!(deleted: true)
+
+      expect_waiting_for(first)
+      detail = queue.show(conversation.display_id)[:conversation]
+      expect(detail[:waiting]).to include(message_ids: [first.id])
+      expect(detail[:messages].last).to include(id: echo.id, human: false)
+    end
+
+    it 'ignores a deleted staff reply between an inbound and an echo' do
+      incoming = incoming_at(start)
+      staff_reply_at(start + 2.seconds).update!(deleted: true)
+      echo = echo_at(start + 5.seconds)
+
+      detail = queue.show(conversation.reload.display_id)[:conversation]
+      expect(detail[:waiting]).to include(message_id: incoming.id)
+      expect(detail[:messages].last).to include(id: echo.id, human: false)
+    end
+
+    it 'keeps a returning customer waiting after a quick echo despite an earlier staff reply' do
+      incoming_at(start - 1.day)
+      staff_reply_at(start - 1.day + 1.minute)
+      incoming = incoming_at(start)
+      echo_at(start + 3.seconds)
+
+      expect_waiting_for(incoming)
+    end
+
+    it 'lets a later manual echo answer the inbound' do
+      incoming_at(start)
+      echo_at(start + 45.seconds)
+
+      expect_answered
+    end
+
+    it 'lets an attributed staff reply answer the inbound and leaves a subsequent quick echo human' do
+      incoming_at(start)
+      staff_reply_at(start + 4.seconds)
+      echo = echo_at(start + 5.seconds)
+
+      expect_answered
+      expect(queue.show(conversation.display_id)[:conversation][:messages].last).to include(id: echo.id, human: true)
+    end
+
+    it 'honors a persisted auto_reply flag outside the timing window' do
+      incoming = incoming_at(start)
+      echo = echo_at(start + 45.seconds, auto_reply: true)
+
+      expect(echo.reload.content_attributes['auto_reply']).to be(true)
+      expect_waiting_for(incoming)
+    end
+
+    it 'classifies unflagged historical echoes on a page using the batched messages' do
+      4.times do
+        thread = create(:conversation, account: account, inbox: inbox)
+        inbound = create(:message, account: account, conversation: thread, created_at: start)
+        attributes = inbound.attributes.except('id').merge('message_type' => 'outgoing', 'sender_id' => nil, 'sender_type' => nil,
+                                                           'content_attributes' => { external_echo: true }, 'created_at' => start + 2.seconds)
+        Message.insert_all!([attributes]) # rubocop:disable Rails/SkipsModelValidations
+      end
+
+      queries = []
+      subscriber = ->(*args) { queries << args.last[:sql] if args.last[:sql].match?(/SELECT .*FROM "messages"/m) }
+      result = ActiveSupport::Notifications.subscribed(subscriber, 'sql.active_record') { queue.index }
+      expect(result[:conversations].size).to eq(4)
+      expect(result[:conversations].pluck(:waiting)).to all(include(:message_id))
+      expect(queries.size).to eq(1)
+    end
+  end
+
   it 'keeps a customer waiting after an automatic acknowledgement template' do
     incoming = create(:message, conversation: conversation, message_type: :incoming, created_at: start)
     create(:message, conversation: conversation, message_type: :template, created_at: start + 5.minutes,

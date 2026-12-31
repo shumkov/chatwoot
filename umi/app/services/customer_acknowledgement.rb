@@ -177,7 +177,7 @@ class Umi::CustomerAcknowledgement # rubocop:disable Metrics/ClassLength
   def continuation?(first)
     @conversation.messages.where(message_type: :outgoing, private: false,
                                  created_at: (first.created_at - CONTINUATION_WINDOW)..first.created_at)
-                 .includes(:sender).any? { |item| successful_human?(item) }
+                 .includes(:sender).any? { |item| acknowledgement_blocker?(item) }
   end
 
   # Every public incoming row of the burst counts, including events that
@@ -204,12 +204,13 @@ class Umi::CustomerAcknowledgement # rubocop:disable Metrics/ClassLength
   end
 
   def recent_human_reply?
-    @conversation.messages.where(created_at: 5.minutes.ago..).includes(:sender).any? { |item| successful_human?(item) }
+    @conversation.messages.where(created_at: 5.minutes.ago..).includes(:sender).any? { |item| acknowledgement_blocker?(item) }
   end
 
-  def successful_human?(item)
+  # A provider's automatic answer still suppresses a second automatic acknowledgement.
+  def acknowledgement_blocker?(item)
     !item.private? && !item.failed? && !item.content_attributes['deleted'] &&
-      !item.content_attributes['umi_recovered'] && item.send(:human_response?) && !item.send(:bot_response?)
+      !item.content_attributes['umi_recovered'] && item.send(:human_response?, include_automatic_echoes: true) && !item.send(:bot_response?)
   end
 
   def eligible?(message) # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
@@ -225,7 +226,7 @@ class Umi::CustomerAcknowledgement # rubocop:disable Metrics/ClassLength
     boundary = @conversation.additional_attributes.fetch(BOUNDARY, 0)
     messages = @conversation.messages.where('id > ?', boundary).where(created_at: @started_at..)
                             .includes(:sender, :attachments, :inbox).order(:created_at, :id).to_a
-    last_human = messages.reverse.find { |item| successful_human?(item) }
+    last_human = messages.reverse.find { |item| acknowledgement_blocker?(item) }
     return messages unless last_human
 
     messages.drop(messages.index(last_human) + 1)
