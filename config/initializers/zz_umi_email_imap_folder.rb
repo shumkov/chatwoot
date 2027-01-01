@@ -1,17 +1,10 @@
 # frozen_string_literal: true
 
-# UMI patch: let an Email inbox fetch from a specific Gmail label instead of the hardcoded INBOX.
+# UMI patch: fetch from a configured Gmail label and keep the inbox config during OAuth.
 #
-# Stock Chatwoot's Imap::BaseFetchEmailService#build_imap_client always does imap.select('INBOX'),
-# so a shared "reader" mailbox (shumabit@, a member of the info@/support@ Google Groups) would pull
-# its ENTIRE inbox into Chatwoot. Setting the channel's provider_config['imap_folder'] to a label
-# (e.g. 'Chatwoot') + a Gmail filter that labels only the group mail scopes ingestion to that label,
-# leaving the mailbox's other inbox mail untouched — no archiving, no extra Workspace seat.
-#
-# Two prepends make this safe:
-#   Umi::Imap::ConfigurableFolder     — reads the label named in provider_config['imap_folder'].
-#   Umi::Imap::PreserveProviderConfig — keeps imap_folder across an OAuth token refresh (stock
-#                                       BaseRefreshOauthTokenService overwrites the whole config).
+# Umi::Imap::ConfigurableFolder selects the folder named in provider_config['imap_folder'].
+# Umi::Imap::PreserveProviderConfig keeps extra keys and returns the refreshed token to the poll.
+# The Google reconnect prepends bind the selected inbox and preserve its config in one save.
 # remove-when: upstream Chatwoot adds a per-inbox source folder/label for the email channel.
 
 Rails.application.reloader.to_prepare do
@@ -23,7 +16,21 @@ Rails.application.reloader.to_prepare do
   end
 
   {
+    BaseRefreshOauthTokenService => [:refresh_tokens],
+    Api::V1::Accounts::Google::AuthorizationsController => [:state],
+    Google::CallbacksController => [:account, :account_from_signed_id, :find_channel_by_email, :update_channel, :users_data]
+  }.each do |klass, methods|
+    methods.each do |name|
+      next if klass.method_defined?(name) || klass.private_method_defined?(name)
+
+      raise "UMI zz_umi_email_imap_folder: #{klass}##{name} no longer exists. Rebase the patch."
+    end
+  end
+
+  {
     Imap::BaseFetchEmailService => Umi::Imap::ConfigurableFolder,
-    BaseRefreshOauthTokenService => Umi::Imap::PreserveProviderConfig
+    BaseRefreshOauthTokenService => Umi::Imap::PreserveProviderConfig,
+    Api::V1::Accounts::Google::AuthorizationsController => Umi::GoogleReconnectState,
+    Google::CallbacksController => Umi::GoogleReconnectCallback
   }.each { |klass, mod| klass.prepend(mod) unless klass.include?(mod) }
 end

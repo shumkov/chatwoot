@@ -95,5 +95,20 @@ RSpec.describe 'Microsoft::CallbacksController', type: :request do
 
       expect(response).to redirect_to '/'
     end
+
+    it 'refuses a Google reconnect state without changing or creating an inbox' do
+      administrator = create(:user, account: account, role: :administrator)
+      channel = create(:channel_email, provider: 'google', account: account, email: email)
+      post "/api/v1/accounts/#{account.id}/google/authorization",
+           params: { inbox_id: channel.inbox.id }, headers: administrator.create_new_auth_token, as: :json
+      signed_state = CGI.parse(URI.parse(response.parsed_body.fetch('url')).query).fetch('state').first
+
+      stub_request(:post, 'https://login.microsoftonline.com/common/oauth2/v2.0/token')
+        .to_return(status: 200, body: response_body_success.to_json, headers: { 'Content-Type' => 'application/json' })
+
+      expect { get microsoft_callback_url, params: { code: code, state: signed_state } }
+        .not_to(change { [channel.reload.attributes, account.inboxes.count] })
+      expect(response).to redirect_to('/')
+    end
   end
 end
