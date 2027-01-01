@@ -6,6 +6,9 @@
 # last ~1h) it would drop imap_folder both in-memory and in the DB, silently reverting the inbox to
 # reading the whole INBOX. Merge the refreshed tokens into the existing config instead.
 module Umi::Imap::PreserveProviderConfig
+  # access_token reads the refreshed config with a symbol key.
+  def refresh_tokens = super.with_indifferent_access
+
   def update_channel_provider_config(new_tokens)
     channel.provider_config = (channel.provider_config || {}).merge(
       'access_token' => new_tokens[:access_token],

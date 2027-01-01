@@ -29,6 +29,7 @@ async function requestAuthorization() {
     isRequestingAuthorization.value = true;
     const response = await googleClient.generateAuthorization({
       email: inboxEmail.value,
+      inbox_id: props.inbox.id,
     });
 
     const {

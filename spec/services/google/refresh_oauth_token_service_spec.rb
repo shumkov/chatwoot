@@ -1,11 +1,21 @@
 require 'rails_helper'
 
 RSpec.describe Google::RefreshOauthTokenService do
-  let!(:google_channel) { create(:channel_email, :microsoft_email) }
+  let!(:google_channel) do
+    create(
+      :channel_email, provider: 'google', provider_config: {
+        expires_on: 1.hour.from_now,
+        access_token: SecureRandom.hex,
+        refresh_token: SecureRandom.hex
+      }
+    )
+  end
+
   let!(:google_channel_with_expired_token) do
     create(
-      :channel_email, :microsoft_email, provider_config: {
+      :channel_email, provider: 'google', provider_config: {
         expires_on: Time.zone.now - 3600,
+        imap_folder: 'TestLabel',
         access_token: SecureRandom.hex,
         refresh_token: SecureRandom.hex
       }
@@ -40,14 +50,14 @@ RSpec.describe Google::RefreshOauthTokenService do
     context 'when token is invalid' do
       it 'fetches new access token and refresh tokens' do
         with_modified_env GOOGLE_OAUTH_CLIENT_ID: SecureRandom.uuid, GOOGLE_OAUTH_CLIENT_SECRET: SecureRandom.hex do
-          provider_config = google_channel_with_expired_token.provider_config
           service = described_class.new(channel: google_channel_with_expired_token)
-          expect(service.access_token).not_to eq(provider_config['access_token'])
+          expect(service.access_token).to eq(new_tokens[:access_token])
 
           new_provider_config = google_channel_with_expired_token.reload.provider_config
           expect(new_provider_config['access_token']).to eq(new_tokens[:access_token])
           expect(new_provider_config['refresh_token']).to eq(new_tokens[:refresh_token])
           expect(new_provider_config['expires_on']).to eq(Time.at(new_tokens[:expires_at]).utc.to_s)
+          expect(new_provider_config['imap_folder']).to eq('TestLabel')
         end
       end
     end
@@ -57,14 +67,14 @@ RSpec.describe Google::RefreshOauthTokenService do
         with_modified_env GOOGLE_OAUTH_CLIENT_ID: SecureRandom.uuid, GOOGLE_OAUTH_CLIENT_SECRET: SecureRandom.hex do
           google_channel_with_expired_token.provider_config['expires_on'] = nil
           google_channel_with_expired_token.save!
-          provider_config = google_channel_with_expired_token.provider_config
           service = described_class.new(channel: google_channel_with_expired_token)
-          expect(service.access_token).not_to eq(provider_config['access_token'])
+          expect(service.access_token).to eq(new_tokens[:access_token])
 
           new_provider_config = google_channel_with_expired_token.reload.provider_config
           expect(new_provider_config['access_token']).to eq(new_tokens[:access_token])
           expect(new_provider_config['refresh_token']).to eq(new_tokens[:refresh_token])
           expect(new_provider_config['expires_on']).to eq(Time.at(new_tokens[:expires_at]).utc.to_s)
+          expect(new_provider_config['imap_folder']).to eq('TestLabel')
         end
       end
     end
